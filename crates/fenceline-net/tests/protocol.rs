@@ -54,3 +54,13 @@ fn frames_roundtrip_and_reject_wrong_version_and_oversize() {
         Err(FrameError::TooLarge { .. })
     ));
 }
+
+#[test]
+fn off_board_position_does_not_decode() {
+    use fenceline_core::board::Pos;
+    use fenceline_core::game::Action;
+    let frame = encode(&ToHost::Act(Action::Place(Pos { row: 7, col: 0 }))).unwrap();
+    assert!(decode::<ToHost>(&frame).is_err());
+    let ok = encode(&ToHost::Act(Action::Place(Pos { row: 6, col: 6 }))).unwrap();
+    assert!(decode::<ToHost>(&ok).is_ok());
+}

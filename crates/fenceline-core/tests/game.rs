@@ -188,3 +188,19 @@ fn boxed_pieces_only_may_pass_without_a_wall() {
     game.apply(Player(1), turn(0, p(6, 6), None)).unwrap();
     assert_eq!(game.walls_left(Player(1)), 16);
 }
+
+#[test]
+fn placement_off_the_board_rejected() {
+    let mut game = Game::new(2).unwrap();
+    for pos in [
+        Pos { row: 7, col: 0 },
+        Pos { row: 0, col: 9 },
+        Pos { row: 255, col: 255 },
+    ] {
+        assert_eq!(
+            game.apply(Player(0), Action::Place(pos)),
+            Err(Rejection::OffBoard)
+        );
+    }
+    assert!(game.pieces(Player(0)).is_empty());
+}

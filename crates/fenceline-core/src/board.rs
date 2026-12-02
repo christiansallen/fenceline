@@ -5,7 +5,10 @@ use serde::{Deserialize, Serialize};
 /// Squares along each side of the board.
 pub const SIZE: u8 = 7;
 
+/// Positions arrive from guests, saves and snapshots; decoding refuses any off the board so
+/// an index past the grid never reaches the rules.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[serde(try_from = "(u8, u8)", into = "(u8, u8)")]
 pub struct Pos {
     pub row: u8,
     pub col: u8,
@@ -17,6 +20,29 @@ pub enum Dir {
     East,
     South,
     West,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OffBoard;
+
+impl std::fmt::Display for OffBoard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("position off the board")
+    }
+}
+
+impl TryFrom<(u8, u8)> for Pos {
+    type Error = OffBoard;
+
+    fn try_from((row, col): (u8, u8)) -> Result<Pos, OffBoard> {
+        Pos::new(row, col).ok_or(OffBoard)
+    }
+}
+
+impl From<Pos> for (u8, u8) {
+    fn from(pos: Pos) -> (u8, u8) {
+        (pos.row, pos.col)
+    }
 }
 
 impl Dir {

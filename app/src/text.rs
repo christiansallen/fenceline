@@ -7,6 +7,7 @@ pub fn rejection(rejection: Rejection) -> String {
     match rejection {
         Rejection::NotYourTurn => "It is not your turn.",
         Rejection::WrongPhase => "That move does not fit this part of the game.",
+        Rejection::OffBoard => "That square is not on the board.",
         Rejection::Occupied => "That square is taken.",
         Rejection::NoSuchPiece => "That piece is not yours.",
         Rejection::Unreachable => "A piece moves up to 2 squares, around walls and pieces.",

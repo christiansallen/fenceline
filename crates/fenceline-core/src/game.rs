@@ -38,6 +38,7 @@ pub enum Phase {
 pub enum Rejection {
     NotYourTurn,
     WrongPhase,
+    OffBoard,
     Occupied,
     NoSuchPiece,
     Unreachable,
@@ -296,6 +297,9 @@ impl Game {
     }
 
     fn place(&mut self, player: Player, pos: Pos) -> Result<Vec<Event>, Rejection> {
+        if Pos::new(pos.row, pos.col).is_none() {
+            return Err(Rejection::OffBoard);
+        }
         if self.piece_at(pos).is_some() {
             return Err(Rejection::Occupied);
         }

@@ -286,3 +286,20 @@ fn ai_cannot_take_wall_actions_for_guests() {
         Some(Rejection::WallTaken)
     );
 }
+
+#[test]
+fn off_board_placement_rejected_and_nothing_changes() {
+    let mut room = Room::started_pair();
+    let out = room.host.host_act(Action::Place(p(0, 0))).unwrap();
+    room.deliver(out);
+    let before = room.host.host_snapshot();
+    room.send(
+        guest_id(1),
+        ToHost::Act(Action::Place(Pos { row: 7, col: 0 })),
+    );
+    assert_eq!(
+        room.guests[&guest_id(1)].rejection(),
+        Some(Rejection::OffBoard)
+    );
+    assert_eq!(room.host.host_snapshot().stage, before.stage);
+}
