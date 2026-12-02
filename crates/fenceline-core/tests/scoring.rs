@@ -125,3 +125,10 @@ fn game_ends_when_shared_regions_are_frozen() {
     assert_eq!(outcome.scores, vec![0, 0, 14]);
     assert_eq!(outcome.winners, vec![Player(2)]);
 }
+
+#[test]
+fn no_territory_during_placement() {
+    let mut game = Game::new(2).unwrap();
+    game.apply(Player(0), Action::Place(p(3, 3))).unwrap();
+    assert_eq!(game.scores(), vec![0, 0]);
+}

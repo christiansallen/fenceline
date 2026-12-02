@@ -1,0 +1,533 @@
+//! The table during a game: board, status line, scores, and the game-over panel.
+//!
+//! The board is a flex grid of alternating rows: wall rows (posts and horizontal wall
+//! slots) and square rows (vertical wall slots and squares), so walls sit on the edges
+//! between squares with no absolute positioning.
+
+use fenceline_core::board::{Dir, Pos, SIZE};
+use fenceline_core::game::{Game, Phase, Player};
+use fenceline_net::{Occupant, SeatInfo, Snapshot, Stage};
+use nsh_core::prelude::*;
+
+use super::model::{Metrics, Selection, Tap, board_metrics, short_name, status_line, tap};
+use super::notice;
+use super::style::{
+    backdrop, board_bg, button, danger, frame, ink, muted, panel, panel_border, seat_color, square,
+    wall,
+};
+use crate::session::{Command, Controller, Intent, Role};
+
+/// Everything the board's pieces read, shared as cheap copyable handles.
+#[derive(Clone, Copy)]
+struct Board {
+    controller: Controller,
+    game: Memo<Option<Game>>,
+    me: Memo<Player>,
+    /// Who has each square's region to themselves, by `Pos::index`.
+    owners: Memo<Vec<Option<Player>>>,
+    seq: Memo<u64>,
+    /// The selection and the snapshot it was made on; stale once a new snapshot arrives.
+    selection: Signal<(u64, Selection)>,
+    metrics: Memo<Metrics>,
+}
+
+impl Board {
+    fn selection(&self) -> Selection {
+        let (seq, selection) = self.selection.get();
+        if seq == self.seq.get() {
+            selection
+        } else {
+            Selection::Idle
+        }
+    }
+
+    fn press(&self, input: Tap) {
+        let Some(game) = self.game.get_untracked() else {
+            return;
+        };
+        let current = self.selection.get_untracked();
+        let selection = if current.0 == self.seq.get_untracked() {
+            current.1
+        } else {
+            Selection::Idle
+        };
+        let (next, action) = tap(&game, self.me.get_untracked(), selection, input);
+        self.selection.set((self.seq.get_untracked(), next));
+        if let Some(action) = action {
+            self.controller.command(Command::Act(action));
+        }
+    }
+
+    fn reach(&self) -> Vec<Pos> {
+        let piece = match self.selection() {
+            Selection::Piece(piece) | Selection::Destination { piece, .. } => piece,
+            Selection::Idle => return Vec::new(),
+        };
+        self.game
+            .with(|g| g.as_ref().map(|g| g.destinations(self.me.get(), piece)))
+            .unwrap_or_default()
+    }
+
+    fn destination(&self) -> Option<Pos> {
+        match self.selection() {
+            Selection::Destination { to, .. } => Some(to),
+            _ => None,
+        }
+    }
+
+    fn piece_at(&self, pos: Pos) -> Option<(Player, u8)> {
+        self.game.with(|g| g.as_ref().and_then(|g| g.piece_at(pos)))
+    }
+
+    fn walled(&self, pos: Pos, dir: Dir) -> bool {
+        self.game
+            .with(|g| g.as_ref().is_some_and(|g| !g.walls().is_open(pos, dir)))
+    }
+
+    /// The side of the chosen destination this wall slot is, when it can take a wall.
+    fn wall_choice(&self, pos: Pos, dir: Dir) -> Option<Dir> {
+        let to = self.destination()?;
+        if self.walled(pos, dir) {
+            return None;
+        }
+        if to == pos {
+            return Some(dir);
+        }
+        let other = pos.step(dir)?;
+        (to == other).then(|| opposite(dir))
+    }
+}
+
+fn opposite(dir: Dir) -> Dir {
+    match dir {
+        Dir::North => Dir::South,
+        Dir::South => Dir::North,
+        Dir::East => Dir::West,
+        Dir::West => Dir::East,
+    }
+}
+
+fn clear() -> AdaptiveColor {
+    square().opacity(0.0)
+}
+
+pub fn screen(controller: Controller, snapshot: Memo<Option<Snapshot>>) -> impl IntoElement {
+    let game = computed(move || {
+        snapshot.with(|s| match s.as_ref().map(|s| &s.stage) {
+            Some(Stage::Playing { game, .. }) => Some((**game).clone()),
+            _ => None,
+        })
+    });
+    let owners = computed(move || {
+        game.with(|g| {
+            let mut owners = vec![None; usize::from(SIZE) * usize::from(SIZE)];
+            let playing = g.iter().filter(|g| g.phase() != Phase::Placing);
+            for region in playing.flat_map(Game::regions) {
+                for pos in &region.squares {
+                    owners[pos.index()] = region.sole_owner();
+                }
+            }
+            owners
+        })
+    });
+    let board = Board {
+        controller,
+        game,
+        me: computed(move || snapshot.with(|s| s.as_ref().map_or(Player(0), |s| s.you))),
+        owners,
+        seq: computed(move || snapshot.with(|s| s.as_ref().map_or(0, |s| s.seq))),
+        selection: signal((0, Selection::Idle)),
+        metrics: computed(|| {
+            let size = window();
+            board_metrics(size.width.0, size.height.0)
+        }),
+    };
+    let landscape = move || board.metrics.get().landscape;
+    view()
+        .flex_1()
+        .bg(backdrop)
+        .items_center()
+        .justify_center()
+        .p_3()
+        .gap_3()
+        .style_when(landscape, |s| s.flex_row())
+        .child(
+            view()
+                .items_center()
+                .gap_2()
+                .child(status(board, snapshot))
+                .child(grid(board)),
+        )
+        .child(side_panel(board, snapshot))
+}
+
+fn status(board: Board, snapshot: Memo<Option<Snapshot>>) -> impl IntoElement {
+    text(move || {
+        let selection = board.selection();
+        snapshot.with(|s| {
+            s.as_ref()
+                .map(|s| status_line(s, selection))
+                .unwrap_or_default()
+        })
+    })
+    .text_lg()
+    .font_weight(FontWeight::BOLD)
+    .text_color(ink)
+    .text_center()
+}
+
+fn grid(board: Board) -> impl IntoElement {
+    let rows = (0..=SIZE).flat_map(move |r| {
+        let walls = wall_row(board, r).into_element();
+        let squares = (r < SIZE).then(|| square_row(board, r).into_element());
+        std::iter::once(walls).chain(squares)
+    });
+    view()
+        .bg(board_bg)
+        .rounded(move || px(board.metrics.get().gap))
+        .children(rows.collect::<Vec<_>>())
+}
+
+/// Posts and horizontal wall slots along the top edge of row `r` (r == SIZE is the bottom).
+fn wall_row(board: Board, r: u8) -> impl IntoElement {
+    let cells = (0..=SIZE).flat_map(move |c| {
+        let post = post(board, r, c).into_element();
+        let slot = (c < SIZE).then(|| h_slot(board, r, c).into_element());
+        std::iter::once(post).chain(slot)
+    });
+    view().flex_row().children(cells.collect::<Vec<_>>())
+}
+
+fn square_row(board: Board, r: u8) -> impl IntoElement {
+    let cells = (0..=SIZE).flat_map(move |c| {
+        let slot = v_slot(board, r, c).into_element();
+        let cell = (c < SIZE).then(|| square_view(board, Pos { row: r, col: c }).into_element());
+        std::iter::once(slot).chain(cell)
+    });
+    view().flex_row().children(cells.collect::<Vec<_>>())
+}
+
+fn post(board: Board, r: u8, c: u8) -> impl IntoElement {
+    let border = r == 0 || r == SIZE || c == 0 || c == SIZE;
+    let touches_wall = move || {
+        let below = Pos::new(r, c.saturating_sub(1)).filter(|_| c > 0);
+        let right = Pos::new(r, c).filter(|_| c < SIZE);
+        let above = r.checked_sub(1).and_then(|row| Pos::new(row, c));
+        below.is_some_and(|p| board.walled(p, Dir::North) || board.walled(p, Dir::East))
+            || right.is_some_and(|p| board.walled(p, Dir::North) || board.walled(p, Dir::West))
+            || above.is_some_and(|p| board.walled(p, Dir::West))
+    };
+    view()
+        .size(move || px(board.metrics.get().gap))
+        .bg(move || {
+            if border {
+                frame()
+            } else if touches_wall() {
+                wall()
+            } else {
+                clear()
+            }
+        })
+}
+
+/// The edge above square (r, c); row SIZE is the bottom border.
+fn h_slot(board: Board, r: u8, c: u8) -> impl IntoElement {
+    let edge = (r > 0 && r < SIZE).then_some((Pos { row: r, col: c }, Dir::North));
+    slot(board, edge, true)
+}
+
+/// The edge left of square (r, c); column SIZE is the right border.
+fn v_slot(board: Board, r: u8, c: u8) -> impl IntoElement {
+    let edge = (c > 0 && c < SIZE).then_some((Pos { row: r, col: c }, Dir::West));
+    slot(board, edge, false)
+}
+
+/// A wall slot: the frame on the border, a wall, a wall choice, or empty.
+fn slot(board: Board, edge: Option<(Pos, Dir)>, horizontal: bool) -> impl IntoElement {
+    let choice = move || edge.and_then(|(pos, dir)| board.wall_choice(pos, dir));
+    let length = move || px(board.metrics.get().cell);
+    let thickness = move || px(board.metrics.get().gap);
+    view()
+        .w(move || if horizontal { length() } else { thickness() })
+        .h(move || if horizontal { thickness() } else { length() })
+        .rounded(px(2.0))
+        .bg(move || match edge {
+            None => frame(),
+            Some((pos, dir)) if board.walled(pos, dir) => wall(),
+            Some(_) if choice().is_some() => wall().opacity(0.45),
+            Some(_) => clear(),
+        })
+        .on_press(move || {
+            if let Some(dir) = choice() {
+                board.press(Tap::Wall(dir));
+            }
+        })
+}
+
+fn square_view(board: Board, pos: Pos) -> impl IntoElement {
+    let reachable = move || board.reach().contains(&pos);
+    let is_destination = move || board.destination() == Some(pos);
+    let size = move || px(board.metrics.get().cell);
+    view()
+        .size(size)
+        .rounded(move || px(board.metrics.get().cell * 0.18))
+        .border_2()
+        .items_center()
+        .justify_center()
+        .role(AccessibilityRole::Button)
+        .label(format!("Row {}, column {}", pos.row + 1, pos.col + 1))
+        .bg(move || match board.owners.with(|o| o[pos.index()]) {
+            Some(owner) => seat_color(owner).opacity(0.22),
+            None => square(),
+        })
+        .border_color(move || {
+            if reachable() && !is_destination() {
+                seat_color(board.me.get())
+            } else {
+                clear()
+            }
+        })
+        .on_press(move || board.press(Tap::Square(pos)))
+        .child(dynamic(move || {
+            if is_destination() {
+                wall_picker(board, pos).into_element()
+            } else {
+                piece(board, pos).into_element()
+            }
+        }))
+}
+
+fn piece(board: Board, pos: Pos) -> impl IntoElement {
+    let selected = move || {
+        let me = board.me.get();
+        match (board.selection(), board.piece_at(pos)) {
+            (Selection::Piece(i), Some((owner, piece))) => owner == me && piece == i,
+            _ => false,
+        }
+    };
+    view()
+        .size(move || px(board.metrics.get().cell * 0.62))
+        .rounded_full()
+        .border_2()
+        .bg(move || match board.piece_at(pos) {
+            // The moving piece is drawn at its destination while the wall is chosen.
+            Some(_) if moving_from(board) == Some(pos) => clear(),
+            Some((owner, _)) => seat_color(owner),
+            None => clear(),
+        })
+        .border_color(move || if selected() { ink() } else { clear() })
+}
+
+/// The square the selected piece leaves, while a destination other than it is chosen.
+fn moving_from(board: Board) -> Option<Pos> {
+    let Selection::Destination { piece, to } = board.selection() else {
+        return None;
+    };
+    let me = board.me.get();
+    let from = board.game.with(|g| {
+        g.as_ref()
+            .and_then(|g| g.pieces(me).get(usize::from(piece)).copied())
+    })?;
+    (from != to).then_some(from)
+}
+
+/// Inside the chosen destination: the moving piece in the middle and a bar on each open
+/// side; tapping a bar builds that wall.
+fn wall_picker(board: Board, pos: Pos) -> impl IntoElement {
+    let third = move || px(board.metrics.get().cell / 3.0 - 2.0);
+    let bar = move |dir: Dir| {
+        let open = move || !board.walled(pos, dir) && pos.step(dir).is_some();
+        view().size(third).child(when(open, move || {
+            view()
+                .size_full()
+                .rounded(px(3.0))
+                .bg(wall)
+                .role(AccessibilityRole::Button)
+                .label(format!("Wall {dir:?}"))
+                .on_press(move || board.press(Tap::Wall(dir)))
+        }))
+    };
+    let blank = move || view().size(third);
+    let middle = view()
+        .size(third)
+        .rounded_full()
+        .bg(move || seat_color(board.me.get()));
+    view()
+        .child(
+            view()
+                .flex_row()
+                .child(blank())
+                .child(bar(Dir::North))
+                .child(blank()),
+        )
+        .child(
+            view()
+                .flex_row()
+                .child(bar(Dir::West))
+                .child(middle)
+                .child(bar(Dir::East)),
+        )
+        .child(
+            view()
+                .flex_row()
+                .child(blank())
+                .child(bar(Dir::South))
+                .child(blank()),
+        )
+}
+
+fn side_panel(board: Board, snapshot: Memo<Option<Snapshot>>) -> impl IntoElement {
+    let controller = board.controller;
+    let is_host = move || controller.role.get() == Some(Role::Host);
+    let roster = computed(move || {
+        snapshot.with(|s| s.as_ref().map(|s| s.roster.clone()).unwrap_or_default())
+    });
+    let over = move || {
+        board
+            .game
+            .with(|g| g.as_ref().is_some_and(|g| g.phase() == Phase::Over))
+    };
+    view()
+        .w(move || {
+            let m = board.metrics.get();
+            px(if m.landscape {
+                super::model::SIDE_PANEL
+            } else {
+                m.side()
+            })
+        })
+        .gap_2()
+        .child(notice(controller))
+        .child(view().gap_1().child(each(
+            move || roster.get(),
+            |s: &SeatInfo| s.seat,
+            move |seat, _| score_row(board, seat, is_host),
+        )))
+        .child(when(
+            move || over() && is_host(),
+            move || {
+                button(
+                    "New game",
+                    true,
+                    || true,
+                    move || controller.command(Command::Rematch),
+                )
+            },
+        ))
+        .child(
+            view()
+                .flex_row()
+                .gap_2()
+                .child(button(
+                    "Leave",
+                    false,
+                    || true,
+                    move || controller.send(Intent::Leave),
+                ))
+                .child(when(is_host, move || {
+                    button(
+                        "End table",
+                        false,
+                        || true,
+                        move || controller.send(Intent::End),
+                    )
+                })),
+        )
+}
+
+fn score_row(
+    board: Board,
+    seat: ReadSignal<SeatInfo>,
+    is_host: impl Fn() -> bool + Copy + 'static,
+) -> impl IntoElement {
+    let player = move || seat.with(|s| s.seat);
+    let stat = move || {
+        board.game.with(|g| {
+            g.as_ref().map_or_else(String::new, |g| {
+                let score = g.scores().get(player().index()).copied().unwrap_or(0);
+                format!("{score} sq · {} walls", g.walls_left(player()))
+            })
+        })
+    };
+    let acting = move || board.game.with(|g| g.as_ref().and_then(Game::actor)) == Some(player());
+    let away = move || seat.with(|s| s.occupant == Occupant::Guest && !s.connected);
+    let can_autoplay = move || is_host() && away();
+    let tag = move || {
+        seat.with(|s| match (s.occupant, s.connected, s.autoplay) {
+            (Occupant::Ai, ..) => "computer",
+            (_, false, true) => "away · computer plays",
+            (_, false, false) => "away",
+            _ => "",
+        })
+    };
+    let top = view()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .child(
+            view()
+                .size_3()
+                .rounded_full()
+                .bg(move || seat_color(player())),
+        )
+        .child(
+            text(move || seat.with(short_name))
+                .flex_1()
+                .min_w_0()
+                .font_weight(FontWeight::BOLD)
+                .text_color(ink)
+                .truncate(),
+        )
+        .child(
+            text(stat)
+                .text_xs()
+                .font_family("monospace")
+                .text_color(muted),
+        );
+    let details = move || {
+        view()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .pl_5()
+            .child(
+                text(tag)
+                    .text_xs()
+                    .text_color(move || if away() { danger() } else { muted() }),
+            )
+            .child(when(can_autoplay, move || {
+                text(move || {
+                    if seat.with(|s| s.autoplay) {
+                        "Hand back"
+                    } else {
+                        "Computer plays"
+                    }
+                })
+                .text_xs()
+                .text_color(super::style::accent)
+                .role(AccessibilityRole::Button)
+                .on_press(move || {
+                    let on = !seat.with(|s| s.autoplay);
+                    board.controller.command(Command::Autoplay(player(), on));
+                })
+            }))
+    };
+    view()
+        .flex_col()
+        .gap_1()
+        .px_2()
+        .py_1p5()
+        .rounded_lg()
+        .bg(panel)
+        .border_2()
+        .border_color(move || {
+            if acting() {
+                seat_color(player())
+            } else {
+                panel_border()
+            }
+        })
+        .child(top)
+        .child(when(move || !tag().is_empty(), details))
+}

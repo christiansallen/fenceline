@@ -232,8 +232,11 @@ impl Game {
     }
 
     /// Squares each player has to themselves right now; shared and empty regions count
-    /// for nobody.
+    /// for nobody, and nothing counts until every piece is on the board.
     pub fn scores(&self) -> Vec<u32> {
+        if self.phase == Phase::Placing {
+            return vec![0; self.players()];
+        }
         self.tally().0
     }
 
