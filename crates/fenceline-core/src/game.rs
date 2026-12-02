@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::board::{Dir, Pos, Walls};
+use crate::regions::{Region, regions};
 use crate::rules::{PIECES_PER_PLAYER, wall_supply};
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -67,6 +68,26 @@ pub enum Event {
         pos: Pos,
         dir: Dir,
     },
+    Ended(Outcome),
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EndReason {
+    /// Every region holds pieces of at most one player.
+    Separated,
+    /// Nobody has walls left, so the regions can no longer change.
+    OutOfWalls,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Outcome {
+    /// Squares each player has to themselves, by seat.
+    pub scores: Vec<u32>,
+    /// Each player's largest region they have to themselves, the tie-break.
+    pub largest: Vec<u32>,
+    /// Highest score, then largest region; more than one when still tied.
+    pub winners: Vec<Player>,
+    pub reason: EndReason,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -79,6 +100,7 @@ pub struct Game {
     placed: usize,
     /// Whose turn it is while playing.
     turn: Player,
+    outcome: Option<Outcome>,
 }
 
 impl Game {
@@ -91,6 +113,7 @@ impl Game {
             phase: Phase::Placing,
             placed: 0,
             turn: Player(0),
+            outcome: None,
         })
     }
 
@@ -200,6 +223,27 @@ impl Game {
         }
     }
 
+    pub fn outcome(&self) -> Option<&Outcome> {
+        self.outcome.as_ref()
+    }
+
+    pub fn regions(&self) -> Vec<Region> {
+        regions(&self.walls, &self.pieces)
+    }
+
+    /// Squares each player has to themselves right now; shared and empty regions count
+    /// for nobody.
+    pub fn scores(&self) -> Vec<u32> {
+        self.tally().0
+    }
+
+    /// Test and tooling hook: builds a wall without a turn.
+    #[doc(hidden)]
+    pub fn with_wall(mut self, pos: Pos, dir: Dir) -> Game {
+        self.walls.place(pos, dir);
+        self
+    }
+
     /// Test and tooling hook: sets a player's remaining walls.
     #[doc(hidden)]
     pub fn with_walls_left(mut self, player: Player, walls: u8) -> Game {
@@ -283,7 +327,53 @@ impl Game {
             });
         }
         self.turn = self.next_seat(player);
+        if let Some(outcome) = self.finished() {
+            self.phase = Phase::Over;
+            self.outcome = Some(outcome.clone());
+            events.push(Event::Ended(outcome));
+        }
         Ok(events)
+    }
+
+    /// Scores and largest owned region per player.
+    fn tally(&self) -> (Vec<u32>, Vec<u32>) {
+        let mut scores = vec![0; self.players()];
+        let mut largest = vec![0; self.players()];
+        for region in self.regions() {
+            if let Some(owner) = region.sole_owner() {
+                let size = u32::try_from(region.squares.len()).unwrap_or(u32::MAX);
+                scores[owner.index()] += size;
+                largest[owner.index()] = largest[owner.index()].max(size);
+            }
+        }
+        (scores, largest)
+    }
+
+    /// The outcome when the game has just ended.
+    fn finished(&self) -> Option<Outcome> {
+        let separated = self.regions().iter().all(|r| r.owners.len() <= 1);
+        let reason = if separated {
+            EndReason::Separated
+        } else if self.walls_left.iter().all(|&w| w == 0) {
+            EndReason::OutOfWalls
+        } else {
+            return None;
+        };
+        let (scores, largest) = self.tally();
+        let best = (0..self.players())
+            .map(|i| (scores[i], largest[i]))
+            .max()
+            .unwrap_or_default();
+        let winners = (0..self.players())
+            .filter(|&i| (scores[i], largest[i]) == best)
+            .map(player_at)
+            .collect();
+        Some(Outcome {
+            scores,
+            largest,
+            winners,
+            reason,
+        })
     }
 
     fn next_seat(&self, player: Player) -> Player {
