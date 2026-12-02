@@ -21,6 +21,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
+      # Install the pinned toolchain once; the mise tasks run in parallel and would race to.
+      - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - name: Format, lint and test
         run: mise run rust
@@ -30,6 +32,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
+      # Install the pinned toolchain once; the mise tasks run in parallel and would race to.
+      - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       # ring and blake3 compile C for wasm32; Ubuntu's clang targets it, llvm brings llvm-ar.
       - run: sudo apt-get update && sudo apt-get install -y clang llvm
