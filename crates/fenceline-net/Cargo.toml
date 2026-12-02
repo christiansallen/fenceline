@@ -1,0 +1,15 @@
+[package]
+name = "fenceline-net"
+description = "Room codes, the wire protocol, host-authoritative sessions and the iroh transport."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+fenceline-core.workspace = true
+serde.workspace = true
