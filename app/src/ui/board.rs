@@ -79,6 +79,11 @@ impl Board {
         self.game.with(|g| g.as_ref().and_then(|g| g.piece_at(pos)))
     }
 
+    fn wall_owner(&self, pos: Pos, dir: Dir) -> Option<Player> {
+        self.game
+            .with(|g| g.as_ref().and_then(|g| g.wall_owner(pos, dir)))
+    }
+
     fn walled(&self, pos: Pos, dir: Dir) -> bool {
         self.game
             .with(|g| g.as_ref().is_some_and(|g| !g.walls().is_open(pos, dir)))
@@ -198,6 +203,12 @@ fn wall_row(board: Board, r: u8) -> impl IntoElement {
     view().flex_row().children(cells.collect::<Vec<_>>())
 }
 
+/// How long a piece or wall takes to pop in; the curve overshoots a little, then settles.
+const POP_MS: f32 = 320.0;
+/// Small rather than zero: a zero scale is a singular matrix, which browsers cannot
+/// interpolate from, so the pop would jump instead of animating.
+const HIDDEN_SCALE: f32 = 0.05;
+
 fn square_row(board: Board, r: u8) -> impl IntoElement {
     let cells = (0..=SIZE).flat_map(move |c| {
         let slot = v_slot(board, r, c).into_element();
@@ -207,27 +218,42 @@ fn square_row(board: Board, r: u8) -> impl IntoElement {
     view().flex_row().children(cells.collect::<Vec<_>>())
 }
 
+/// The joint where four wall slots meet: the frame on the border, else the colour of a wall
+/// that touches it, so a run of one player's walls reads as one fence.
 fn post(board: Board, r: u8, c: u8) -> impl IntoElement {
     let border = r == 0 || r == SIZE || c == 0 || c == SIZE;
-    let touches_wall = move || {
+    let touching = move || {
         let below = Pos::new(r, c.saturating_sub(1)).filter(|_| c > 0);
         let right = Pos::new(r, c).filter(|_| c < SIZE);
         let above = r.checked_sub(1).and_then(|row| Pos::new(row, c));
-        below.is_some_and(|p| board.walled(p, Dir::North) || board.walled(p, Dir::East))
-            || right.is_some_and(|p| board.walled(p, Dir::North) || board.walled(p, Dir::West))
-            || above.is_some_and(|p| board.walled(p, Dir::West))
+        let edges = [
+            below.map(|p| (p, Dir::North)),
+            below.map(|p| (p, Dir::East)),
+            right.map(|p| (p, Dir::North)),
+            right.map(|p| (p, Dir::West)),
+            above.map(|p| (p, Dir::West)),
+        ];
+        edges
+            .into_iter()
+            .flatten()
+            .find(|&(p, d)| board.walled(p, d))
+            .map(|(p, d)| board.wall_owner(p, d))
     };
     view()
         .size(move || px(board.metrics.get().gap))
         .bg(move || {
             if border {
                 frame()
-            } else if touches_wall() {
-                wall()
             } else {
-                clear()
+                match touching() {
+                    Some(Some(owner)) => seat_color(owner),
+                    Some(None) => wall(),
+                    None => clear(),
+                }
             }
         })
+        .transition_colors()
+        .duration(POP_MS)
 }
 
 /// The edge above square (r, c); row SIZE is the bottom border.
@@ -242,26 +268,43 @@ fn v_slot(board: Board, r: u8, c: u8) -> impl IntoElement {
     slot(board, edge, false)
 }
 
-/// A wall slot: the frame on the border, a wall, a wall choice, or empty.
+/// A wall slot: the frame on the border, a wall in its builder's colour, a wall choice, or
+/// empty. A new wall grows along its length.
 fn slot(board: Board, edge: Option<(Pos, Dir)>, horizontal: bool) -> impl IntoElement {
     let choice = move || edge.and_then(|(pos, dir)| board.wall_choice(pos, dir));
+    let built = move || edge.is_some_and(|(pos, dir)| board.walled(pos, dir));
     let length = move || px(board.metrics.get().cell);
     let thickness = move || px(board.metrics.get().gap);
-    view()
+    let grown = move || {
+        if edge.is_none() || built() || choice().is_some() {
+            1.0_f32
+        } else {
+            HIDDEN_SCALE
+        }
+    };
+    let view = view()
         .w(move || if horizontal { length() } else { thickness() })
         .h(move || if horizontal { thickness() } else { length() })
         .rounded(px(2.0))
         .bg(move || match edge {
             None => frame(),
-            Some((pos, dir)) if board.walled(pos, dir) => wall(),
-            Some(_) if choice().is_some() => wall().opacity(0.45),
+            Some((pos, dir)) if built() => board.wall_owner(pos, dir).map_or_else(wall, seat_color),
+            Some(_) if choice().is_some() => seat_color(board.me.get()).opacity(0.45),
             Some(_) => clear(),
         })
+        .transition_all()
+        .duration(POP_MS)
+        .ease_bezier(0.34, 1.56, 0.64, 1.0)
         .on_press(move || {
             if let Some(dir) = choice() {
                 board.press(Tap::Wall(dir));
             }
-        })
+        });
+    if horizontal {
+        view.scale_x(grown)
+    } else {
+        view.scale_y(grown)
+    }
 }
 
 fn square_view(board: Board, pos: Pos) -> impl IntoElement {
@@ -316,6 +359,13 @@ fn piece(board: Board, pos: Pos) -> impl IntoElement {
             None => clear(),
         })
         .border_color(move || if selected() { ink() } else { clear() })
+        .scale(move || {
+            let shown = board.piece_at(pos).is_some() && moving_from(board) != Some(pos);
+            if shown { 1.0 } else { HIDDEN_SCALE }
+        })
+        .transition_all()
+        .duration(POP_MS)
+        .ease_bezier(0.34, 1.56, 0.64, 1.0)
 }
 
 /// The square the selected piece leaves, while a destination other than it is chosen.

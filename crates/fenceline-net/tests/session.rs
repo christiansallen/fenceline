@@ -277,7 +277,7 @@ fn ai_cannot_take_wall_actions_for_guests() {
         guest_id(1),
         ToHost::Act(Action::Turn {
             piece: 0,
-            to: p(6, 6),
+            to: p(5, 6),
             wall: Some(Dir::East),
         }),
     );

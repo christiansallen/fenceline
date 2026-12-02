@@ -37,13 +37,16 @@ show's or publisher's game, and must not use their name, art or branding.
   is always closed.
 - **Pieces:** each player has 2 pieces. Before play, players place pieces one at a time on
   empty squares in snake order (1-2-3-3-2-1 for three players).
-- **Turn:** one action: move one of your pieces 0, 1 or 2 steps orthogonally (a 2-step move
-  may turn once), then place a wall. Walls, pieces and the border block movement.
+- **Turn:** one action: move one of your pieces 1 or 2 steps orthogonally (a 2-step move
+  may turn once), then place a wall. Walls, pieces and the border block movement. Only a
+  player none of whose pieces can move stays put instead (and still walls if they can), so
+  nobody ever has to pass.
 - **Walls are required:** if you have walls left and the square your piece ends on has an
   open edge, you must place a wall on one of its open edges. A piece walled in on all four
   sides can only stay put, and moving it without a wall is allowed only when every one of
   your pieces is walled in or you have no walls left; otherwise you could pass forever.
-  A 0-step move is always legal, so nobody ever has to pass.
+  A square you moved into always has the open side you came through, so a wall is always
+  possible after a real move.
 - **Wall supply:** 16 walls each with 2 players, 12 with 3, 10 with 4.
 - **End:** the game ends as soon as either (a) every closed region holds pieces of at most
   one player, or (b) no player who shares a region has walls left. Only a player with a

@@ -133,6 +133,15 @@ impl Walls {
             .collect()
     }
 
+    /// One number per inner edge, the same from either side; None on the border.
+    pub fn edge_id(pos: Pos, dir: Dir) -> Option<u8> {
+        let id = match edge(pos, dir)? {
+            Edge::Below(bit) => bit,
+            Edge::Right(bit) => u32::from(SIZE) * u32::from(SIZE) + bit,
+        };
+        u8::try_from(id).ok()
+    }
+
     pub fn count(&self) -> usize {
         (self.below.count_ones() + self.right.count_ones()) as usize
     }

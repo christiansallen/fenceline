@@ -13,9 +13,10 @@ Design: `docs/superpowers/specs/2026-12-02-fenceline-design.md`.
 ## How to play
 
 - Each player has 2 pieces. Players place them one at a time, in snake order (1-2-3-3-2-1).
-- On your turn, move one piece 0, 1 or 2 steps (a 2-step move may turn once). Walls, pieces
+- On your turn, move one piece 1 or 2 steps (a 2-step move may turn once). Walls, pieces
   and the border block movement. Then build a wall on one side of the square it ended on.
-  You must build one while you have walls left and that square has an open side.
+  You must build one while you have walls left and that square has an open side. Only if
+  none of your pieces can move do you stay put. Walls take the colour of whoever built them.
 - Walls: 16 each with 2 players, 12 with 3, 10 with 4.
 - The game ends when no closed region holds more than one player's pieces, or when nobody
   who shares a region has walls left.

@@ -59,11 +59,7 @@ fn cannot_place_on_occupied() {
 
 #[test]
 fn two_step_blocked_by_wall() {
-    let mut game = placed(2, &[(0, 0), (6, 6), (6, 0), (0, 6)]);
-    game.apply(Player(1), turn(1, p(6, 0), Some(Dir::East)))
-        .unwrap();
-    game.apply(Player(0), turn(0, p(0, 0), Some(Dir::East)))
-        .unwrap();
+    let mut game = placed(2, &[(0, 0), (6, 6), (6, 0), (0, 6)]).with_wall(p(6, 0), Dir::East);
     assert_eq!(
         game.apply(Player(1), turn(1, p(6, 2), Some(Dir::North))),
         Err(Rejection::Unreachable)
@@ -85,19 +81,21 @@ fn cannot_pass_through_piece() {
 fn reaches_up_to_two_steps_with_one_turn() {
     let game = placed(2, &[(0, 0), (6, 6), (6, 0), (0, 6)]);
     let reach = game.destinations(Player(1), 0);
-    for spot in [p(6, 6), p(5, 6), p(4, 6), p(5, 5), p(6, 5), p(6, 4)] {
+    for spot in [p(5, 6), p(4, 6), p(5, 5), p(6, 5), p(6, 4)] {
         assert!(reach.contains(&spot), "{spot:?}");
     }
     assert!(!reach.contains(&p(4, 5)));
-    assert_eq!(reach.len(), 6);
+    assert!(!reach.contains(&p(6, 6)), "staying put is not a move");
+    assert_eq!(reach.len(), 5);
 }
 
 #[test]
-fn zero_step_move_is_legal() {
+fn one_step_move_then_wall() {
     let mut game = placed(2, &[(0, 0), (6, 6), (6, 0), (0, 6)]);
-    game.apply(Player(1), turn(0, p(6, 6), Some(Dir::North)))
+    game.apply(Player(1), turn(0, p(5, 6), Some(Dir::North)))
         .unwrap();
-    assert!(!game.walls().is_open(p(6, 6), Dir::North));
+    assert_eq!(game.pieces(Player(1))[0], p(5, 6));
+    assert!(!game.walls().is_open(p(5, 6), Dir::North));
     assert_eq!(game.walls_left(Player(1)), 15);
     assert_eq!(game.actor(), Some(Player(0)));
 }
@@ -115,7 +113,7 @@ fn wall_required_when_available() {
 fn wall_must_be_open() {
     let mut game = placed(2, &[(0, 0), (6, 6), (6, 0), (0, 6)]);
     assert_eq!(
-        game.apply(Player(1), turn(0, p(6, 6), Some(Dir::East))),
+        game.apply(Player(1), turn(0, p(5, 6), Some(Dir::East))),
         Err(Rejection::WallTaken)
     );
 }
@@ -168,7 +166,7 @@ fn cannot_stall_with_a_boxed_piece() {
         .with_wall(p(6, 0), Dir::East);
     assert_eq!(
         game.apply(Player(1), turn(1, p(6, 0), None)),
-        Err(Rejection::WallRequired)
+        Err(Rejection::MustMove)
     );
     assert!(
         game.legal_actions(Player(1))
@@ -203,4 +201,41 @@ fn placement_off_the_board_rejected() {
         );
     }
     assert!(game.pieces(Player(0)).is_empty());
+}
+
+#[test]
+fn a_piece_must_move_when_any_can() {
+    let mut game = placed(2, &[(0, 0), (6, 6), (6, 0), (0, 6)]);
+    assert!(!game.destinations(Player(1), 0).contains(&p(6, 6)));
+    assert_eq!(
+        game.apply(Player(1), turn(0, p(6, 6), Some(Dir::North))),
+        Err(Rejection::MustMove)
+    );
+    assert!(
+        game.legal_actions(Player(1))
+            .iter()
+            .all(|a| !matches!(a, Action::Turn { piece: 0, to, .. } if *to == p(6, 6)))
+    );
+}
+
+#[test]
+fn a_player_whose_pieces_cannot_move_stays_put() {
+    let mut game = placed(2, &[(0, 0), (6, 6), (6, 0), (0, 6)])
+        .with_wall(p(6, 6), Dir::North)
+        .with_wall(p(6, 6), Dir::West)
+        .with_wall(p(6, 0), Dir::North)
+        .with_wall(p(6, 0), Dir::East);
+    assert_eq!(game.destinations(Player(1), 0), vec![p(6, 6)]);
+    assert!(game.apply(Player(1), turn(0, p(6, 6), None)).is_ok());
+}
+
+#[test]
+fn walls_remember_who_built_them() {
+    let mut game = placed(2, &[(0, 0), (6, 6), (6, 0), (0, 6)]);
+    game.apply(Player(1), turn(0, p(5, 6), Some(Dir::West)))
+        .unwrap();
+    assert_eq!(game.wall_owner(p(5, 6), Dir::West), Some(Player(1)));
+    assert_eq!(game.wall_owner(p(5, 5), Dir::East), Some(Player(1)));
+    assert_eq!(game.wall_owner(p(5, 6), Dir::North), None);
+    assert_eq!(game.wall_owner(p(5, 6), Dir::East), None);
 }

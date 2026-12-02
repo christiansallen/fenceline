@@ -92,7 +92,7 @@ fn all_out_of_walls_ends_game() {
     let mut game = placed(2, &[(0, 0), (6, 6), (6, 0), (0, 6)])
         .with_walls_left(Player(0), 0)
         .with_walls_left(Player(1), 1);
-    game.apply(Player(1), turn(0, p(6, 6), Some(Dir::North)))
+    game.apply(Player(1), turn(0, p(5, 6), Some(Dir::North)))
         .unwrap();
     let outcome = game.outcome().expect("game over");
     assert_eq!(outcome.reason, EndReason::OutOfWalls);

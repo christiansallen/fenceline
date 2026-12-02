@@ -145,7 +145,7 @@ pub fn status_line(snapshot: &Snapshot, selection: Selection) -> String {
         Some(actor) if actor == snapshot.you => match (game.phase(), selection) {
             (Phase::Placing, _) => "Your turn: place a piece".into(),
             (_, Selection::Idle) => "Your turn: pick a piece to move".into(),
-            (_, Selection::Piece(_)) => "Tap where it goes (its own square to stay)".into(),
+            (_, Selection::Piece(_)) => "Tap a highlighted square to move there".into(),
             (_, Selection::Destination { .. }) => {
                 "Tap a side of that square to build a wall".into()
             }
@@ -332,7 +332,7 @@ mod tests {
         );
         assert_eq!(
             status_line(&snap, Selection::Piece(0)),
-            "Tap where it goes (its own square to stay)"
+            "Tap a highlighted square to move there"
         );
         assert_eq!(
             status_line(

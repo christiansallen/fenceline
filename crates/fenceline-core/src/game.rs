@@ -39,6 +39,7 @@ pub enum Rejection {
     NotYourTurn,
     WrongPhase,
     OffBoard,
+    MustMove,
     Occupied,
     NoSuchPiece,
     Unreachable,
@@ -102,6 +103,9 @@ pub struct Game {
     /// Whose turn it is while playing.
     turn: Player,
     outcome: Option<Outcome>,
+    /// Who built each wall, by edge id, so walls can show their builder's colour.
+    #[serde(default)]
+    builders: Vec<(u8, Player)>,
 }
 
 impl Game {
@@ -115,6 +119,7 @@ impl Game {
             placed: 0,
             turn: Player(0),
             outcome: None,
+            builders: Vec::new(),
         })
     }
 
@@ -156,11 +161,37 @@ impl Game {
 
     /// Squares `piece` can end on: 0, 1 or 2 orthogonal steps through open edges and
     /// empty squares, its own square included.
+    /// Where a piece may end its move: 1 or 2 steps away. A player none of whose pieces
+    /// can move stays put instead, so nobody ever has to pass.
     pub fn destinations(&self, player: Player, piece: u8) -> Vec<Pos> {
         let Some(&start) = self.pieces(player).get(usize::from(piece)) else {
             return Vec::new();
         };
-        let mut reach = vec![start];
+        if !self.can_move(player) {
+            return vec![start];
+        }
+        self.reach(start)
+    }
+
+    /// Who built the wall on this edge; None for an open edge, the border, or a wall that
+    /// predates builders being recorded.
+    pub fn wall_owner(&self, pos: Pos, dir: Dir) -> Option<Player> {
+        let id = Walls::edge_id(pos, dir)?;
+        self.builders
+            .iter()
+            .find(|&&(edge, _)| edge == id)
+            .map(|&(_, player)| player)
+    }
+
+    fn can_move(&self, player: Player) -> bool {
+        self.pieces(player)
+            .iter()
+            .any(|&pos| !self.reach(pos).is_empty())
+    }
+
+    /// Empty squares 1 or 2 steps from `start`; walls, pieces and the border block.
+    fn reach(&self, start: Pos) -> Vec<Pos> {
+        let mut seen = vec![start];
         let mut frontier = vec![start];
         for _ in 0..2 {
             let mut next = Vec::new();
@@ -169,16 +200,17 @@ impl Game {
                     let Some(to) = pos.step(dir) else { continue };
                     if self.walls.is_open(pos, dir)
                         && self.piece_at(to).is_none()
-                        && !reach.contains(&to)
+                        && !seen.contains(&to)
                     {
-                        reach.push(to);
+                        seen.push(to);
                         next.push(to);
                     }
                 }
             }
             frontier = next;
         }
-        reach
+        seen.remove(0);
+        seen
     }
 
     /// Every action `player` may take now; empty when it is not their turn.
@@ -323,8 +355,13 @@ impl Game {
             .pieces(player)
             .get(usize::from(piece))
             .ok_or(Rejection::NoSuchPiece)?;
-        if !self.destinations(player, piece).contains(&to) {
-            return Err(Rejection::Unreachable);
+        let destinations = self.destinations(player, piece);
+        if !destinations.contains(&to) {
+            return Err(if to == from {
+                Rejection::MustMove
+            } else {
+                Rejection::Unreachable
+            });
         }
         let options = self.wall_options(player, to);
         if !options.contains(&wall) {
@@ -343,6 +380,9 @@ impl Game {
         }];
         if let Some(dir) = wall {
             self.walls.place(to, dir);
+            if let Some(id) = Walls::edge_id(to, dir) {
+                self.builders.push((id, player));
+            }
             self.walls_left[player.index()] -= 1;
             events.push(Event::Walled {
                 player,
