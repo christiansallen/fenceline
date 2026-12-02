@@ -150,6 +150,28 @@ async fn until_leave(intents: &Receiver<Intent>) {
     }
 }
 
+/// Runs network setup until it finishes, `timeout` fires, or the player leaves (None).
+/// Setup talks to public relays that can stall; the player must always be able to walk away.
+async fn guarded<T>(
+    work: impl Future<Output = Result<T, String>>,
+    timeout: impl Future<Output = ()>,
+    leave: impl Future<Output = ()>,
+    timeout_message: &str,
+) -> Option<Result<T, String>> {
+    let left = async {
+        leave.await;
+        None
+    };
+    let worked = async {
+        let expired = async {
+            timeout.await;
+            Err(timeout_message.to_owned())
+        };
+        Some(n0_future::future::race(work, expired).await)
+    };
+    n0_future::future::race(left, worked).await
+}
+
 async fn bind(alpns: Vec<Vec<u8>>) -> Result<iroh::Endpoint, String> {
     let secret = crate::identity::secret_key().map_err(|e| e.to_string())?;
     iroh::Endpoint::builder(iroh::endpoint::presets::N0)
@@ -159,4 +181,31 @@ async fn bind(alpns: Vec<Vec<u8>>) -> Result<iroh::Endpoint, String> {
         .bind()
         .await
         .map_err(|e| format!("could not start networking: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use n0_future::future::{block_on, pending, ready};
+
+    use super::guarded;
+
+    #[test]
+    fn setup_that_never_answers_times_out() {
+        let out: Option<Result<u8, String>> =
+            block_on(guarded(pending(), ready(()), pending(), "timed out"));
+        assert_eq!(out, Some(Err("timed out".into())));
+    }
+
+    #[test]
+    fn leaving_during_setup_cancels_it() {
+        let out: Option<Result<u8, String>> =
+            block_on(guarded(pending(), pending(), ready(()), "timed out"));
+        assert_eq!(out, None);
+    }
+
+    #[test]
+    fn finished_setup_returns_its_result() {
+        let out = block_on(guarded(ready(Ok(7u8)), pending(), pending(), "timed out"));
+        assert_eq!(out, Some(Ok(7)));
+    }
 }

@@ -8,11 +8,13 @@ use fenceline_net::transport::{
 use fenceline_net::{Delivery, HostError, HostSession};
 use nsh_core::prelude::*;
 
-use super::{Command, Controller, Intent, Status, bind, until_leave};
+use super::{Command, Controller, Intent, Status, bind, guarded, until_leave};
 use crate::identity;
 
 /// Pause before an AI move, so people can follow what happened.
 const AI_THINK: Duration = Duration::from_millis(600);
+/// Claiming a code takes up to five relay round trips.
+const SETUP_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub enum Start {
     New { name: String, seats: usize },
@@ -82,7 +84,17 @@ async fn serve(
     let endpoint = bind(vec![ALPN.to_vec()]).await?;
     let id = endpoint.id();
     let directory = PkarrDirectory::new(&endpoint).map_err(|e| e.to_string())?;
-    let mut session = open(start, id, &directory).await?;
+    let opening = guarded(
+        open(start, id, &directory),
+        timer(SETUP_TIMEOUT),
+        until_leave(intents),
+        "Could not announce the table in time. Check your connection and try again.",
+    );
+    let Some(opened) = opening.await else {
+        endpoint.close().await;
+        return Ok(());
+    };
+    let mut session = opened?;
     let code = session.code();
     controller.code.set(Some(code));
     let net = HostNet::start(endpoint);
