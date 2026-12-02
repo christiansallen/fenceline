@@ -303,3 +303,25 @@ fn off_board_placement_rejected_and_nothing_changes() {
     );
     assert_eq!(room.host.host_snapshot().stage, before.stage);
 }
+
+#[test]
+fn first_snapshot_on_a_new_connection_wins_even_if_older() {
+    // A host whose save fell behind resumes with a lower seq than guests last saw; the
+    // guest must follow the host's real state, not keep a board nobody is playing.
+    let mut room = Room::started_pair();
+    let resumed = room.snapshot(guest_id(1)).clone();
+    let out = room.host.host_act(Action::Place(p(0, 0))).unwrap();
+    room.deliver(out);
+    let ahead = room.snapshot(guest_id(1)).clone();
+    assert!(ahead.seq > resumed.seq);
+    let guest = room.guests.get_mut(&guest_id(1)).unwrap();
+    guest.connection_lost(0.0);
+    guest.connected();
+    guest.receive(ToGuest::Snapshot(resumed.clone()));
+    assert_eq!(guest.snapshot(), Some(&resumed));
+    guest.receive(ToGuest::Snapshot(resumed.clone()));
+    let mut older = resumed.clone();
+    older.seq -= 1;
+    guest.receive(ToGuest::Snapshot(older));
+    assert_eq!(guest.snapshot(), Some(&resumed));
+}

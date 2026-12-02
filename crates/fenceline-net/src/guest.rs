@@ -22,6 +22,9 @@ pub struct GuestState {
     link: Link,
     snapshot: Option<Snapshot>,
     rejection: Option<Rejection>,
+    /// The next snapshot is the first on a new connection. A resumed host's seq can trail
+    /// what this guest last saw (its save fell behind), and its state is the real one.
+    fresh: bool,
 }
 
 impl Default for GuestState {
@@ -30,6 +33,7 @@ impl Default for GuestState {
             link: Link::Connecting,
             snapshot: None,
             rejection: None,
+            fresh: true,
         }
     }
 }
@@ -63,6 +67,7 @@ impl GuestState {
     pub fn connected(&mut self) {
         if self.should_reconnect() {
             self.link = Link::Connected;
+            self.fresh = true;
         }
     }
 
@@ -83,10 +88,11 @@ impl GuestState {
     pub fn receive(&mut self, message: ToGuest) {
         match message {
             ToGuest::Snapshot(snapshot) => {
-                // A reconnect can deliver an older snapshot after a newer one.
-                if self.snapshot.as_ref().is_none_or(|s| snapshot.seq > s.seq) {
+                // Within one connection snapshots only move forward.
+                if self.fresh || self.snapshot.as_ref().is_none_or(|s| snapshot.seq > s.seq) {
                     self.snapshot = Some(snapshot);
                     self.rejection = None;
+                    self.fresh = false;
                 }
                 self.link = Link::Connected;
             }
