@@ -106,7 +106,7 @@ A Cargo workspace modelled on cards' split:
 ## Builder's calls (made while writing this; check them)
 
 - Rule numbers (board size, wall supplies) live as named constants in `fenceline-core`.
-- The wire message for a turn is one `Act { piece, path, wall }`; the core validates all of it.
+- The wire message for a turn is one `Act(Turn { piece, to, wall })`; the core checks the destination is reachable in 0-2 steps and the wall is legal.
 - The room code stays the same when the host resumes, so guests rejoin without a new code.
 - Guests cannot join a game already in progress unless they are reclaiming their own seat.
 
