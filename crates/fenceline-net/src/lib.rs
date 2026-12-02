@@ -13,3 +13,4 @@ pub use protocol::{
     FrameError, Occupant, PlayerId, Refusal, SeatInfo, Snapshot, Stage, ToGuest, ToHost, decode,
     encode,
 };
+pub mod transport;
