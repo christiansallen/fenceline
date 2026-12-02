@@ -52,6 +52,10 @@ show's or publisher's game, and must not use their name, art or branding.
   A square you moved into always has the open side you came through, so a wall is always
   possible after a real move.
 - **Wall supply:** 28 walls each with 2 players, 22 with 3, 18 with 4.
+- **Wall breaker:** in games of 3 or 4, each player may once per game move a piece one
+  square straight across a wall (not the border) onto an empty square, destroying that
+  wall; the turn's wall follows as usual. It is optional, is not refunded as a wall, and
+  does not delay the end of the game: the game still ends as soon as the board is split.
 - **End:** the game ends as soon as either (a) every closed region holds pieces of at most
   one player, or (b) no player who shares a region has walls left. Only a player with a
   piece in a region can wall it, so after (b) no score can change; together with required

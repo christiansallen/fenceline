@@ -126,6 +126,19 @@ impl Walls {
         true
     }
 
+    /// Takes down a wall; false when the edge is the border or already open.
+    pub fn remove(&mut self, pos: Pos, dir: Dir) -> bool {
+        if self.is_open(pos, dir) {
+            return false;
+        }
+        match edge(pos, dir) {
+            Some(Edge::Below(bit)) => self.below &= !(1 << bit),
+            Some(Edge::Right(bit)) => self.right &= !(1 << bit),
+            None => return false,
+        }
+        true
+    }
+
     pub fn open_sides(&self, pos: Pos) -> Vec<Dir> {
         Dir::ALL
             .into_iter()

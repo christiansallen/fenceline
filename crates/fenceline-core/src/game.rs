@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::board::{Dir, Pos, Walls};
 use crate::regions::{Region, regions};
-use crate::rules::{PIECES_PER_PLAYER, Shape, shape, wall_supply};
+use crate::rules::{BREAKER_MIN_PLAYERS, PIECES_PER_PLAYER, Shape, shape, wall_supply};
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Player(pub u8);
@@ -21,6 +21,14 @@ pub enum Action {
     Place(Pos),
     /// Moves `piece` 0-2 steps to `to`, then builds `wall` on one of `to`'s open sides.
     Turn {
+        piece: u8,
+        to: Pos,
+        wall: Option<Dir>,
+    },
+    /// Spends the player's one wall breaker (games of three or more): `piece` steps
+    /// across the wall beside it onto the empty square `to`, destroying that wall, then
+    /// builds `wall` as in a normal turn.
+    Break {
         piece: u8,
         to: Pos,
         wall: Option<Dir>,
@@ -46,6 +54,7 @@ pub enum Rejection {
     WallRequired,
     WallNotAllowed,
     WallTaken,
+    NoBreaker,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,6 +111,9 @@ pub struct LastTurn {
     pub wall: Option<Dir>,
     /// Squares each player gained this turn, by seat.
     pub claimed: Vec<u32>,
+    /// True when the piece broke through a wall to get there.
+    #[serde(default)]
+    pub broke: bool,
 }
 
 impl LastTurn {
@@ -142,6 +154,9 @@ pub struct Game {
     builders: Vec<(u8, Player)>,
     #[serde(default)]
     last: Option<LastTurn>,
+    /// Whether each player still has their wall breaker; empty in games without them.
+    #[serde(default)]
+    breakers: Vec<bool>,
 }
 
 impl Game {
@@ -157,6 +172,7 @@ impl Game {
             outcome: None,
             builders: Vec::new(),
             last: None,
+            breakers: vec![players >= BREAKER_MIN_PLAYERS; players],
         })
     }
 
@@ -218,6 +234,49 @@ impl Game {
             .iter()
             .find(|&&(edge, _)| edge == id)
             .map(|&(_, player)| player)
+    }
+
+    pub fn has_breaker(&self, player: Player) -> bool {
+        self.breakers.get(player.index()).copied().unwrap_or(false)
+    }
+
+    /// Empty squares `piece` could reach by breaking the wall beside it; none once its
+    /// player's breaker is spent.
+    pub fn break_targets(&self, player: Player, piece: u8) -> Vec<Pos> {
+        let Some(&start) = self.pieces(player).get(usize::from(piece)) else {
+            return Vec::new();
+        };
+        if !self.has_breaker(player) {
+            return Vec::new();
+        }
+        Dir::ALL
+            .into_iter()
+            .filter(|&dir| !self.walls.is_open(start, dir))
+            .filter_map(|dir| start.step(dir))
+            .filter(|&to| self.piece_at(to).is_none())
+            .collect()
+    }
+
+    /// This game with `player`'s breaker spent on the wall between `piece` and `to`, before
+    /// the piece moves; an error when that is not a legal break.
+    fn broken(&self, player: Player, piece: u8, to: Pos) -> Result<Game, Rejection> {
+        if !self.has_breaker(player) {
+            return Err(Rejection::NoBreaker);
+        }
+        if !self.break_targets(player, piece).contains(&to) {
+            return Err(Rejection::Unreachable);
+        }
+        let from = self.pieces(player)[usize::from(piece)];
+        let dir = Dir::ALL
+            .into_iter()
+            .find(|&dir| from.step(dir) == Some(to))
+            .ok_or(Rejection::Unreachable)?;
+        let mut next = self.clone();
+        next.walls.remove(from, dir);
+        let id = Walls::edge_id(from, dir);
+        next.builders.retain(|&(edge, _)| Some(edge) != id);
+        next.breakers[player.index()] = false;
+        Ok(next)
     }
 
     fn can_move(&self, player: Player) -> bool {
@@ -287,9 +346,26 @@ impl Game {
                                 .map(move |wall| Action::Turn { piece, to, wall })
                         })
                 })
+                .chain(self.break_actions(player))
                 .collect(),
             Phase::Over => Vec::new(),
         }
+    }
+
+    fn break_actions(&self, player: Player) -> Vec<Action> {
+        let mut actions = Vec::new();
+        for piece in (0..self.pieces(player).len()).map(piece_id) {
+            for to in self.break_targets(player, piece) {
+                if let Ok(next) = self.broken(player, piece, to) {
+                    actions.extend(
+                        next.wall_options(player, to)
+                            .into_iter()
+                            .map(|wall| Action::Break { piece, to, wall }),
+                    );
+                }
+            }
+        }
+        actions
     }
 
     pub fn apply(&mut self, player: Player, action: Action) -> Result<Vec<Event>, Rejection> {
@@ -304,6 +380,12 @@ impl Game {
             (Phase::Placing, Action::Place(pos)) => self.place(player, pos),
             (Phase::Playing, Action::Turn { piece, to, wall }) => {
                 self.take_turn(player, piece, to, wall)
+            }
+            (Phase::Playing, Action::Break { piece, to, wall }) => {
+                let mut next = self.broken(player, piece, to)?;
+                let events = next.finish_turn(player, piece, to, wall, true)?;
+                *self = next;
+                Ok(events)
             }
             _ => Err(Rejection::WrongPhase),
         }
@@ -420,6 +502,20 @@ impl Game {
                 Rejection::Unreachable
             });
         }
+        self.finish_turn(player, piece, to, wall, false)
+    }
+
+    /// Moves `piece` to `to` and builds `wall`, once the move itself has been checked;
+    /// changes nothing when the wall is not allowed.
+    fn finish_turn(
+        &mut self,
+        player: Player,
+        piece: u8,
+        to: Pos,
+        wall: Option<Dir>,
+        broke: bool,
+    ) -> Result<Vec<Event>, Rejection> {
+        let from = self.pieces(player)[usize::from(piece)];
         let options = self.wall_options(player, to);
         if !options.contains(&wall) {
             return Err(match wall {
@@ -462,6 +558,7 @@ impl Game {
             to,
             wall,
             claimed,
+            broke,
         });
         self.turn = self.next_seat(player);
         if let Some(outcome) = self.finished() {

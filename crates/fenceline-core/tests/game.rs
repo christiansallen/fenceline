@@ -300,6 +300,7 @@ fn the_last_turn_records_the_move_and_its_wall() {
             to: p(5, 5),
             wall: Some(Dir::North),
             claimed: vec![0, 0],
+            broke: false,
         })
     );
     assert_eq!(game.last_turn().unwrap().path(), vec![p(6, 6)]);

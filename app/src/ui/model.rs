@@ -60,7 +60,12 @@ pub fn square_origin(m: Metrics, pos: Pos) -> (f32, f32) {
 pub enum Selection {
     Idle,
     Piece(u8),
-    Destination { piece: u8, to: Pos },
+    /// `breaks`: the piece gets there by spending the wall breaker on the wall between.
+    Destination {
+        piece: u8,
+        to: Pos,
+        breaks: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,11 +87,12 @@ pub fn tap(game: &Game, me: Player, selection: Selection, tap: Tap) -> (Selectio
             let action = Action::Place(pos);
             (Selection::Idle, legal.contains(&action).then_some(action))
         }
-        (Phase::Playing, Selection::Destination { piece, to }, Tap::Wall(dir)) => {
-            let action = Action::Turn {
-                piece,
-                to,
-                wall: Some(dir),
+        (Phase::Playing, Selection::Destination { piece, to, breaks }, Tap::Wall(dir)) => {
+            let wall = Some(dir);
+            let action = if breaks {
+                Action::Break { piece, to, wall }
+            } else {
+                Action::Turn { piece, to, wall }
             };
             if legal.contains(&action) {
                 (Selection::Idle, Some(action))
@@ -110,19 +116,35 @@ fn choose_square(
         Selection::Piece(piece) | Selection::Destination { piece, .. } => Some(piece),
         Selection::Idle => None,
     };
-    if let Some(piece) = current
-        && game.destinations(me, piece).contains(&pos)
-    {
-        let bare = Action::Turn {
-            piece,
-            to: pos,
-            wall: None,
-        };
-        return if legal.contains(&bare) {
-            (Selection::Idle, Some(bare))
-        } else {
-            (Selection::Destination { piece, to: pos }, None)
-        };
+    if let Some(piece) = current {
+        let breaks = game.break_targets(me, piece).contains(&pos);
+        if breaks || game.destinations(me, piece).contains(&pos) {
+            let bare = if breaks {
+                Action::Break {
+                    piece,
+                    to: pos,
+                    wall: None,
+                }
+            } else {
+                Action::Turn {
+                    piece,
+                    to: pos,
+                    wall: None,
+                }
+            };
+            return if legal.contains(&bare) {
+                (Selection::Idle, Some(bare))
+            } else {
+                (
+                    Selection::Destination {
+                        piece,
+                        to: pos,
+                        breaks,
+                    },
+                    None,
+                )
+            };
+        }
     }
     match game.piece_at(pos) {
         Some((owner, piece)) if owner == me => (Selection::Piece(piece), None),
@@ -156,7 +178,13 @@ pub fn status_line(snapshot: &Snapshot, selection: Selection) -> String {
             }
             .into(),
             (_, Selection::Idle) => "Your turn: pick a piece to move".into(),
+            (_, Selection::Piece(piece)) if !game.break_targets(snapshot.you, piece).is_empty() => {
+                "Tap a square to move, or ⚡ to break a wall".into()
+            }
             (_, Selection::Piece(_)) => "Tap a highlighted square to move there".into(),
+            (_, Selection::Destination { breaks: true, .. }) => {
+                "Breaking through! Now build a wall".into()
+            }
             (_, Selection::Destination { .. }) => {
                 "Tap a side of that square to build a wall".into()
             }
@@ -303,7 +331,8 @@ mod tests {
             (
                 Selection::Destination {
                     piece: 0,
-                    to: p(5, 6)
+                    to: p(5, 6),
+                    breaks: false,
                 },
                 None
             )
@@ -335,6 +364,7 @@ mod tests {
         let dest = Selection::Destination {
             piece: 0,
             to: p(6, 6),
+            breaks: false,
         };
         let (sel, a) = tap(&game, me, dest, Tap::Wall(Dir::East));
         assert_eq!((sel, a), (dest, None), "border is not a wall choice");
@@ -372,7 +402,8 @@ mod tests {
                 &snap,
                 Selection::Destination {
                     piece: 0,
-                    to: p(5, 6)
+                    to: p(5, 6),
+                    breaks: false,
                 }
             ),
             "Tap a side of that square to build a wall"
@@ -435,5 +466,63 @@ mod tests {
         assert_eq!(count_toward(3, 7), 4);
         assert_eq!(count_toward(7, 7), 7);
         assert_eq!(count_toward(9, 0), 0);
+    }
+
+    /// Three players in play, player 1 to move; their circle at (0,6) has a wall to its west.
+    fn three() -> Game {
+        let mut game = Game::new(3).unwrap();
+        for (row, col) in [(0, 0), (0, 6), (6, 6), (6, 0), (3, 6), (3, 0)] {
+            let actor = game.actor().unwrap();
+            game.apply(actor, Action::Place(p(row, col))).unwrap();
+        }
+        game.with_wall(p(0, 6), Dir::West)
+    }
+
+    #[test]
+    fn tapping_across_a_wall_breaks_through_it() {
+        let game = three();
+        let me = Player(1);
+        let (sel, _) = tap(&game, me, Selection::Idle, Tap::Square(p(0, 6)));
+        let (sel, a) = tap(&game, me, sel, Tap::Square(p(0, 5)));
+        assert_eq!(
+            (sel, a),
+            (
+                Selection::Destination {
+                    piece: 0,
+                    to: p(0, 5),
+                    breaks: true
+                },
+                None
+            )
+        );
+        let (sel, a) = tap(&game, me, sel, Tap::Wall(Dir::South));
+        assert_eq!(sel, Selection::Idle);
+        assert_eq!(
+            a,
+            Some(Action::Break {
+                piece: 0,
+                to: p(0, 5),
+                wall: Some(Dir::South)
+            })
+        );
+    }
+
+    #[test]
+    fn the_status_line_offers_the_breaker_and_names_a_break() {
+        let mut snap = snapshot(three(), 1);
+        snap.roster.push(snap.roster[1].clone());
+        assert_eq!(
+            status_line(&snap, Selection::Piece(0)),
+            "Tap a square to move, or ⚡ to break a wall"
+        );
+        let breaking = Selection::Destination {
+            piece: 0,
+            to: p(0, 5),
+            breaks: true,
+        };
+        assert_eq!(
+            status_line(&snap, breaking),
+            "Breaking through! Now build a wall"
+        );
     }
 }

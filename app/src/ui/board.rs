@@ -76,6 +76,39 @@ impl Board {
             .unwrap_or_default()
     }
 
+    /// Squares the selected piece could break through a wall to reach.
+    fn targets(&self) -> Vec<Pos> {
+        let piece = match self.selection() {
+            Selection::Piece(piece) | Selection::Destination { piece, .. } => piece,
+            Selection::Idle => return Vec::new(),
+        };
+        self.game
+            .with(|g| g.as_ref().map(|g| g.break_targets(self.me.get(), piece)))
+            .unwrap_or_default()
+    }
+
+    /// The wall the chosen move would break, as its edge id.
+    fn breaking(&self) -> Option<u8> {
+        let Selection::Destination {
+            piece,
+            to,
+            breaks: true,
+        } = self.selection()
+        else {
+            return None;
+        };
+        let from = self.game.with(|g| {
+            g.as_ref()
+                .and_then(|g| g.pieces(self.me.get()).get(usize::from(piece)).copied())
+        })?;
+        let dir = Dir::ALL.into_iter().find(|&d| from.step(d) == Some(to))?;
+        Walls::edge_id(from, dir)
+    }
+
+    fn is_breaking(&self, pos: Pos, dir: Dir) -> bool {
+        self.breaking().is_some() && self.breaking() == Walls::edge_id(pos, dir)
+    }
+
     fn destination(&self) -> Option<Pos> {
         match self.selection() {
             Selection::Destination { to, .. } => Some(to),
@@ -96,7 +129,7 @@ impl Board {
     /// The side of the chosen destination this wall slot is, when it can take a wall.
     fn wall_choice(&self, pos: Pos, dir: Dir) -> Option<Dir> {
         let to = self.destination()?;
-        if self.walled(pos, dir) {
+        if self.walled(pos, dir) && !self.is_breaking(pos, dir) {
             return None;
         }
         if to == pos {
@@ -232,7 +265,7 @@ fn token(board: Board, player: Player, index: u8) -> impl IntoElement {
         })
     };
     let previewing = move || match board.selection() {
-        Selection::Destination { piece, to } if player == board.me.get() && piece == index => {
+        Selection::Destination { piece, to, .. } if player == board.me.get() && piece == index => {
             Some(to)
         }
         _ => None,
@@ -267,6 +300,9 @@ fn token(board: Board, player: Player, index: u8) -> impl IntoElement {
         .gradient_to(move || seat_color(player))
         .shadow(piece_shadow())
         .border_color(move || if selected() { ink() } else { clear() })
+        // Hidden pieces wait in the corner, shrunk; fade them out too, or their shadow and
+        // highlight show as a speck there.
+        .opacity(move || if home().is_some() { 1.0_f32 } else { 0.0_f32 })
         .scale(move || match (home(), previewing()) {
             (None, _) => HIDDEN_SCALE,
             (Some(_), Some(_)) => 0.5,
@@ -399,6 +435,7 @@ fn slot(board: Board, edge: Option<(Pos, Dir)>, horizontal: bool) -> impl IntoEl
         .rounded(px(2.0))
         .bg(move || match edge {
             None => frame(),
+            Some((pos, dir)) if board.is_breaking(pos, dir) => wall().opacity(0.2),
             Some((pos, dir)) if built() => board.wall_owner(pos, dir).map_or_else(wall, seat_color),
             Some(_) if choice().is_some() => seat_color(board.me.get()).opacity(0.45),
             Some(_) => clear(),
@@ -427,6 +464,7 @@ fn slot(board: Board, edge: Option<(Pos, Dir)>, horizontal: bool) -> impl IntoEl
 
 fn square_view(board: Board, pos: Pos) -> impl IntoElement {
     let reachable = move || board.reach().contains(&pos);
+    let target = move || board.targets().contains(&pos);
     let is_destination = move || board.destination() == Some(pos);
     let owner = move || board.owners.with(|o| o[pos.index()]);
     // Footprints of the last move: the squares its piece left and crossed.
@@ -461,7 +499,7 @@ fn square_view(board: Board, pos: Pos) -> impl IntoElement {
             }
         })
         .border_color(move || {
-            if reachable() && !is_destination() {
+            if (reachable() || target()) && !is_destination() {
                 seat_color(board.me.get())
             } else {
                 clear()
@@ -472,6 +510,14 @@ fn square_view(board: Board, pos: Pos) -> impl IntoElement {
         .child(when(
             move || trail().is_some() && !is_destination(),
             move || footprint(board, trail),
+        ))
+        .child(when(
+            move || target() && !is_destination(),
+            move || {
+                text("⚡")
+                    .text_size(move || px(board.metrics.get().cell * 0.4))
+                    .text_color(move || seat_color(board.me.get()))
+            },
         ))
 }
 
@@ -499,7 +545,9 @@ fn corner(size: f32, piece: u8) -> f32 {
 fn wall_picker(board: Board, pos: Pos) -> impl IntoElement {
     let third = move || px(board.metrics.get().cell / 3.0 - 2.0);
     let bar = move |dir: Dir| {
-        let open = move || !board.walled(pos, dir) && pos.step(dir).is_some();
+        let open = move || {
+            (!board.walled(pos, dir) || board.is_breaking(pos, dir)) && pos.step(dir).is_some()
+        };
         view().size(third).child(when(open, move || {
             view()
                 .size_full()
@@ -608,7 +656,15 @@ fn score_row(
             .game
             .with(|g| g.as_ref().map_or(0, |g| g.walls_left(player())))
     };
-    let stat = move || format!("{} sq · {} walls", shown.get(), walls_left());
+    let breaker = move || {
+        board
+            .game
+            .with(|g| g.as_ref().is_some_and(|g| g.has_breaker(player())))
+    };
+    let stat = move || {
+        let spare = if breaker() { " · ⚡" } else { "" };
+        format!("{} sq · {} walls{spare}", shown.get(), walls_left())
+    };
     let acting = move || board.game.with(|g| g.as_ref().and_then(Game::actor)) == Some(player());
     let away = move || seat.with(|s| s.occupant == Occupant::Guest && !s.connected);
     let can_autoplay = move || is_host() && away();

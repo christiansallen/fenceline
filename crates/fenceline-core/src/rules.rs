@@ -8,6 +8,9 @@ pub const MIN_PLAYERS: usize = 2;
 pub const MAX_PLAYERS: usize = 4;
 
 /// Walls each player starts with, by table size.
+/// Games with at least this many players give each player one wall breaker.
+pub const BREAKER_MIN_PLAYERS: usize = 3;
+
 pub fn wall_supply(players: usize) -> Option<u8> {
     match players {
         2 => Some(28),

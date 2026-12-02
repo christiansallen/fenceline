@@ -21,6 +21,9 @@ Design: `docs/superpowers/specs/2026-12-02-fenceline-design.md`.
   and that square has an open side. Only if none of your pieces can move do you stay put.
   Walls take the colour of whoever built them.
 - Walls: 28 each with 2 players, 22 with 3, 18 with 4.
+- With 3 or 4 players, each player has one **wall breaker** (⚡) per game: instead of a normal
+  move, a piece steps across the wall beside it onto an empty square and that wall is
+  destroyed, which can reopen a sealed region. Then you build a wall as usual.
 - The game ends when no closed region holds more than one player's pieces, or when nobody
   who shares a region has walls left.
 - You score every square of each region that holds only your pieces, and those squares fill

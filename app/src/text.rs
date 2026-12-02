@@ -11,10 +11,11 @@ pub fn rejection(rejection: Rejection) -> String {
         Rejection::MustMove => "Move the piece at least one square first.",
         Rejection::Occupied => "That square is taken.",
         Rejection::NoSuchPiece => "That piece is not yours.",
-        Rejection::Unreachable => "A piece moves up to 2 squares, around walls and pieces.",
+        Rejection::Unreachable => "That piece cannot reach that square.",
         Rejection::WallRequired => "Build a wall on a side of the square you moved to.",
         Rejection::WallNotAllowed => "You have no walls left.",
         Rejection::WallTaken => "That side already has a wall.",
+        Rejection::NoBreaker => "You have already used your wall breaker.",
     }
     .to_string()
 }

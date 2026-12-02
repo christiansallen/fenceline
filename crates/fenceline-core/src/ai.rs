@@ -23,6 +23,9 @@ pub fn choose(game: &Game, player: Player, rng: &mut Rng) -> Option<Action> {
         if next.apply(player, action).is_err() {
             continue;
         }
+        if matches!(action, Action::Break { .. }) && !worth_breaking(game, &next, player) {
+            continue;
+        }
         let value = evaluate(&next, player);
         if value > best_value {
             best_value = value;
@@ -37,6 +40,16 @@ pub fn choose(game: &Game, player: Player, rng: &mut Rng) -> Option<Action> {
     }
     let pick = rng.below(best.len());
     Some(best.swap_remove(pick))
+}
+
+/// The breaker is used once a game, so the computer keeps it for a turn that seals squares
+/// for itself, takes sealed squares from a rival, or ends the game.
+fn worth_breaking(before: &Game, after: &Game, player: Player) -> bool {
+    let (was, now) = (before.scores(), after.scores());
+    let me = player.index();
+    after.outcome().is_some()
+        || now[me] > was[me]
+        || (0..was.len()).any(|i| i != me && now[i] < was[i])
 }
 
 /// How good `game` looks for `player`, higher is better.
