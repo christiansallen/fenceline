@@ -10,9 +10,9 @@ pub const MAX_PLAYERS: usize = 4;
 /// Walls each player starts with, by table size.
 pub fn wall_supply(players: usize) -> Option<u8> {
     match players {
-        2 => Some(20),
-        3 => Some(16),
-        4 => Some(14),
+        2 => Some(28),
+        3 => Some(22),
+        4 => Some(18),
         _ => None,
     }
 }

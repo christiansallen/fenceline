@@ -51,7 +51,7 @@ show's or publisher's game, and must not use their name, art or branding.
   your pieces is walled in or you have no walls left; otherwise you could pass forever.
   A square you moved into always has the open side you came through, so a wall is always
   possible after a real move.
-- **Wall supply:** 20 walls each with 2 players, 16 with 3, 14 with 4.
+- **Wall supply:** 28 walls each with 2 players, 22 with 3, 18 with 4.
 - **End:** the game ends as soon as either (a) every closed region holds pieces of at most
   one player, or (b) no player who shares a region has walls left. Only a player with a
   piece in a region can wall it, so after (b) no score can change; together with required

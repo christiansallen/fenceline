@@ -25,9 +25,9 @@ fn turn(piece: u8, to: Pos, wall: Option<Dir>) -> Action {
 fn unsupported_player_counts_are_refused() {
     assert!(Game::new(1).is_err());
     assert!(Game::new(5).is_err());
-    assert_eq!(Game::new(2).unwrap().walls_left(Player(1)), 20);
-    assert_eq!(Game::new(3).unwrap().walls_left(Player(2)), 16);
-    assert_eq!(Game::new(4).unwrap().walls_left(Player(3)), 14);
+    assert_eq!(Game::new(2).unwrap().walls_left(Player(1)), 28);
+    assert_eq!(Game::new(3).unwrap().walls_left(Player(2)), 22);
+    assert_eq!(Game::new(4).unwrap().walls_left(Player(3)), 18);
 }
 
 #[test]
@@ -141,7 +141,7 @@ fn one_step_move_then_wall() {
         .unwrap();
     assert_eq!(game.pieces(Player(1))[0], p(5, 6));
     assert!(!game.walls().is_open(p(5, 6), Dir::North));
-    assert_eq!(game.walls_left(Player(1)), 19);
+    assert_eq!(game.walls_left(Player(1)), 27);
     assert_eq!(game.actor(), Some(Player(0)));
 }
 
@@ -229,7 +229,7 @@ fn boxed_pieces_only_may_pass_without_a_wall() {
         .with_wall(p(6, 6), Dir::West);
     assert_eq!(game.legal_actions(Player(1)).len(), 2);
     game.apply(Player(1), turn(0, p(6, 6), None)).unwrap();
-    assert_eq!(game.walls_left(Player(1)), 20);
+    assert_eq!(game.walls_left(Player(1)), 28);
 }
 
 #[test]
