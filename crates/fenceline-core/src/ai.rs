@@ -20,7 +20,7 @@ pub fn choose(game: &Game, player: Player, rng: &mut Rng) -> Option<Action> {
     let mut best_value = i64::MIN;
     for action in actions {
         let mut next = game.clone();
-        if next.apply(player, action.clone()).is_err() {
+        if next.apply(player, action).is_err() {
             continue;
         }
         let value = evaluate(&next, player);

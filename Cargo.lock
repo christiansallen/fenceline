@@ -858,12 +858,15 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 name = "fenceline-app"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
  "fenceline-core",
  "fenceline-net",
  "getrandom 0.4.3",
  "iroh",
+ "n0-future",
  "nsh-base",
  "nsh-core",
+ "serde_json",
 ]
 
 [[package]]

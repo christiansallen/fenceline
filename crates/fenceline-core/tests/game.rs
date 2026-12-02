@@ -156,7 +156,7 @@ fn legal_actions_are_all_accepted() {
     assert!(game.legal_actions(Player(0)).is_empty());
     for action in actions {
         let mut copy = game.clone();
-        copy.apply(Player(1), action.clone())
+        copy.apply(Player(1), action)
             .unwrap_or_else(|e| panic!("{action:?}: {e:?}"));
     }
 }

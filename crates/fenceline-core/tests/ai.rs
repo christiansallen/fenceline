@@ -28,7 +28,7 @@ fn ai_always_returns_a_legal_action() {
         let mut moves = 0;
         while let Some(actor) = game.actor() {
             let action = ai::choose(&game, actor, &mut rng).expect("the actor can act");
-            game.apply(actor, action.clone())
+            game.apply(actor, action)
                 .unwrap_or_else(|e| panic!("seed {seed}: {action:?} rejected: {e:?}"));
             moves += 1;
             assert!(moves < 500, "seed {seed}: game never ended");

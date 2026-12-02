@@ -15,7 +15,7 @@ impl Player {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     /// Puts the next piece on an empty square (placement phase).
     Place(Pos),
