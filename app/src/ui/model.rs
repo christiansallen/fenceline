@@ -195,6 +195,24 @@ pub fn initials(name: &str) -> String {
         .collect()
 }
 
+/// How much later each step away from the closing square fills with its new owner's colour.
+pub const RIPPLE_STEP_MS: f32 = 45.0;
+
+/// When a claimed square starts filling: later the farther it is from where the region
+/// closed, so the colour floods out from the winning move.
+pub fn ripple_delay(origin: Option<Pos>, pos: Pos) -> f32 {
+    origin.map_or(0.0, |o| {
+        let steps = o.row.abs_diff(pos.row) + o.col.abs_diff(pos.col);
+        f32::from(steps) * RIPPLE_STEP_MS
+    })
+}
+
+/// The next number a score shows on its way to `goal`: up one at a time, so a claim is
+/// counted out, but straight down, since only a new game lowers a score.
+pub fn count_toward(now: u32, goal: u32) -> u32 {
+    if now < goal { now + 1 } else { goal }
+}
+
 #[cfg(test)]
 mod tests {
     use fenceline_core::board::{Dir, Pos};
@@ -402,5 +420,20 @@ mod tests {
         };
         assert_eq!(short_name(&seat("Bot Ada", Occupant::Ai)), "Bot Ada");
         assert_eq!(short_name(&seat("Gil Guest", Occupant::Guest)), "Gil");
+    }
+
+    #[test]
+    fn claimed_squares_fill_outward_from_the_closing_square() {
+        let at = |row, col| Pos::new(row, col).unwrap();
+        assert_eq!(ripple_delay(Some(at(2, 2)), at(2, 2)), 0.0);
+        assert_eq!(ripple_delay(Some(at(2, 2)), at(3, 4)), 3.0 * RIPPLE_STEP_MS);
+        assert_eq!(ripple_delay(None, at(3, 4)), 0.0);
+    }
+
+    #[test]
+    fn scores_count_up_one_at_a_time_and_drop_at_once() {
+        assert_eq!(count_toward(3, 7), 4);
+        assert_eq!(count_toward(7, 7), 7);
+        assert_eq!(count_toward(9, 0), 0);
     }
 }

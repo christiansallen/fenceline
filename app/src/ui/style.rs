@@ -7,10 +7,6 @@ pub fn backdrop() -> AdaptiveColor {
     AdaptiveColor::rgb(0x0b1120, 0x0b1120)
 }
 
-pub fn board_bg() -> AdaptiveColor {
-    AdaptiveColor::rgb(0x111827, 0x111827)
-}
-
 pub fn square() -> AdaptiveColor {
     AdaptiveColor::rgb(0x1f2937, 0x1f2937)
 }
@@ -56,6 +52,70 @@ pub fn seat_color(player: Player) -> AdaptiveColor {
     const COLORS: [u32; 4] = [0x2dd4bf, 0xfb7185, 0xa78bfa, 0xfbbf24];
     let rgb = COLORS[player.index() % COLORS.len()];
     AdaptiveColor::rgb(rgb, rgb)
+}
+
+/// A paler tint of each seat's colour, for the lit side of a piece.
+pub fn seat_light(player: Player) -> AdaptiveColor {
+    const COLORS: [u32; 4] = [0x99f6e4, 0xfecdd3, 0xddd6fe, 0xfde68a];
+    let rgb = COLORS[player.index() % COLORS.len()];
+    AdaptiveColor::rgb(rgb, rgb)
+}
+
+/// The board's top-left and bottom-right, lit from above.
+pub fn board_lit() -> AdaptiveColor {
+    AdaptiveColor::rgb(0x1b2537, 0x1b2537)
+}
+
+pub fn board_shade() -> AdaptiveColor {
+    AdaptiveColor::rgb(0x0c111c, 0x0c111c)
+}
+
+/// Light catching a square's top edge and shade at its bottom, so it reads as a tile set
+/// into the board; claimed squares keep the same depth under their colour.
+pub fn tile_depth() -> [BoxShadow; 2] {
+    [
+        BoxShadow {
+            offset_x: px(0.0),
+            offset_y: px(1.0),
+            blur: px(0.0),
+            spread: px(0.0),
+            color: rgba(0xffffff14).into(),
+            inset: true,
+        },
+        BoxShadow {
+            offset_x: px(0.0),
+            offset_y: px(-2.0),
+            blur: px(3.0),
+            spread: px(0.0),
+            color: rgba(0x00000059).into(),
+            inset: true,
+        },
+    ]
+}
+
+/// A piece's drop shadow, so it sits on the board instead of being painted on it.
+pub fn piece_shadow() -> [BoxShadow; 1] {
+    [BoxShadow {
+        offset_x: px(0.0),
+        offset_y: px(3.0),
+        blur: px(6.0),
+        spread: px(0.0),
+        color: rgba(0x00000080).into(),
+        inset: false,
+    }]
+}
+
+/// The newest wall's glow in its builder's colour.
+pub fn wall_glow(player: Player) -> [BoxShadow; 1] {
+    const GLOWS: [u32; 4] = [0x2dd4bfcc, 0xfb7185cc, 0xa78bfacc, 0xfbbf24cc];
+    [BoxShadow {
+        offset_x: px(0.0),
+        offset_y: px(0.0),
+        blur: px(10.0),
+        spread: px(1.0),
+        color: rgba(GLOWS[player.index() % GLOWS.len()]).into(),
+        inset: false,
+    }]
 }
 
 /// A pill button; `enabled` greys it out and ignores presses when false.

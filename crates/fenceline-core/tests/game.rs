@@ -1,5 +1,5 @@
 use fenceline_core::board::{Dir, Pos};
-use fenceline_core::game::{Action, Game, Phase, Player, Rejection};
+use fenceline_core::game::{Action, Game, LastTurn, Phase, Player, Rejection};
 
 fn p(row: u8, col: u8) -> Pos {
     Pos::new(row, col).expect("on the board")
@@ -283,4 +283,43 @@ fn walls_remember_who_built_them() {
     assert_eq!(game.wall_owner(p(5, 5), Dir::East), Some(Player(1)));
     assert_eq!(game.wall_owner(p(5, 6), Dir::North), None);
     assert_eq!(game.wall_owner(p(5, 6), Dir::East), None);
+}
+
+#[test]
+fn the_last_turn_records_the_move_and_its_wall() {
+    let mut game = placed(2, &[(0, 0), (6, 6), (6, 0), (0, 6)]);
+    assert_eq!(game.last_turn(), None);
+    game.apply(Player(1), turn(0, p(5, 5), Some(Dir::North)))
+        .unwrap();
+    assert_eq!(
+        game.last_turn(),
+        Some(&LastTurn {
+            player: Player(1),
+            piece: 0,
+            from: p(6, 6),
+            to: p(5, 5),
+            wall: Some(Dir::North),
+            claimed: vec![0, 0],
+        })
+    );
+    assert_eq!(game.last_turn().unwrap().path(), vec![p(6, 6)]);
+}
+
+#[test]
+fn a_square_moving_two_passes_through_the_middle() {
+    let mut game = placed(2, &[(0, 0), (6, 6), (6, 0), (0, 6)]);
+    game.apply(Player(1), turn(1, p(4, 0), Some(Dir::East)))
+        .unwrap();
+    assert_eq!(game.last_turn().unwrap().path(), vec![p(6, 0), p(5, 0)]);
+}
+
+#[test]
+fn the_last_turn_counts_the_squares_it_claimed() {
+    let game = placed(2, &[(6, 6), (1, 1), (6, 0), (5, 3)]);
+    let mut game = game
+        .with_wall(p(0, 1), Dir::East)
+        .with_wall(p(0, 0), Dir::South);
+    game.apply(Player(1), turn(0, p(0, 1), Some(Dir::South)))
+        .unwrap();
+    assert_eq!(game.last_turn().unwrap().claimed, vec![0, 2]);
 }

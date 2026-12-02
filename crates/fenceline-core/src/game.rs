@@ -92,6 +92,40 @@ pub struct Outcome {
     pub reason: EndReason,
 }
 
+/// The most recent turn, kept so every player can see what just happened.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct LastTurn {
+    pub player: Player,
+    pub piece: u8,
+    pub from: Pos,
+    pub to: Pos,
+    pub wall: Option<Dir>,
+    /// Squares each player gained this turn, by seat.
+    pub claimed: Vec<u32>,
+}
+
+impl LastTurn {
+    /// The squares the piece left and crossed on its way, not counting where it stopped.
+    pub fn path(&self) -> Vec<Pos> {
+        let toward = |a: u8, b: u8| i16::from(b.cmp(&a) as i8);
+        let (dr, dc) = (
+            toward(self.from.row, self.to.row),
+            toward(self.from.col, self.to.col),
+        );
+        let mut path = Vec::new();
+        let mut at = self.from;
+        while at != self.to {
+            path.push(at);
+            let next = (i16::from(at.row) + dr, i16::from(at.col) + dc);
+            match (u8::try_from(next.0), u8::try_from(next.1)) {
+                (Ok(row), Ok(col)) => at = Pos { row, col },
+                _ => break,
+            }
+        }
+        path
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Game {
     walls: Walls,
@@ -106,6 +140,8 @@ pub struct Game {
     /// Who built each wall, by edge id, so walls can show their builder's colour.
     #[serde(default)]
     builders: Vec<(u8, Player)>,
+    #[serde(default)]
+    last: Option<LastTurn>,
 }
 
 impl Game {
@@ -120,6 +156,7 @@ impl Game {
             turn: Player(0),
             outcome: None,
             builders: Vec::new(),
+            last: None,
         })
     }
 
@@ -272,6 +309,10 @@ impl Game {
         }
     }
 
+    pub fn last_turn(&self) -> Option<&LastTurn> {
+        self.last.as_ref()
+    }
+
     pub fn outcome(&self) -> Option<&Outcome> {
         self.outcome.as_ref()
     }
@@ -387,6 +428,7 @@ impl Game {
                 Some(_) => Rejection::WallTaken,
             });
         }
+        let before = self.tally().0;
         self.pieces[player.index()][usize::from(piece)] = to;
         let mut events = vec![Event::Moved {
             player,
@@ -406,6 +448,21 @@ impl Game {
                 dir,
             });
         }
+        let claimed = self
+            .tally()
+            .0
+            .iter()
+            .zip(&before)
+            .map(|(after, before)| after.saturating_sub(*before))
+            .collect();
+        self.last = Some(LastTurn {
+            player,
+            piece,
+            from,
+            to,
+            wall,
+            claimed,
+        });
         self.turn = self.next_seat(player);
         if let Some(outcome) = self.finished() {
             self.phase = Phase::Over;

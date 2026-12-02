@@ -6,19 +6,20 @@
 
 use std::time::Duration;
 
-use fenceline_core::board::{Dir, Pos, SIZE};
-use fenceline_core::game::{Game, Phase, Player};
+use fenceline_core::board::{Dir, Pos, SIZE, Walls};
+use fenceline_core::game::{Game, LastTurn, Phase, Player};
 use fenceline_core::rules::{Shape, shape};
 use fenceline_net::{Occupant, SeatInfo, Snapshot, Stage};
 use nsh_core::prelude::*;
 
 use super::model::{
-    Metrics, Selection, Tap, board_metrics, short_name, square_origin, status_line, tap,
+    Metrics, Selection, Tap, board_metrics, count_toward, ripple_delay, short_name, square_origin,
+    status_line, tap,
 };
 use super::notice;
 use super::style::{
-    backdrop, board_bg, button, danger, frame, ink, muted, panel, panel_border, seat_color, square,
-    wall,
+    backdrop, board_lit, board_shade, button, danger, frame, ink, muted, panel, panel_border,
+    piece_shadow, seat_color, seat_light, square, tile_depth, wall, wall_glow,
 };
 use crate::session::{Command, Controller, Intent, Role};
 
@@ -30,6 +31,8 @@ struct Board {
     me: Memo<Player>,
     /// Who has each square's region to themselves, by `Pos::index`.
     owners: Memo<Vec<Option<Player>>>,
+    /// The turn just played, so everyone can see what changed.
+    last: Memo<Option<LastTurn>>,
     seq: Memo<u64>,
     /// The selection and the snapshot it was made on; stale once a new snapshot arrives.
     selection: Signal<(u64, Selection)>,
@@ -141,6 +144,7 @@ pub fn screen(controller: Controller, snapshot: Memo<Option<Snapshot>>) -> impl 
         game,
         me: computed(move || snapshot.with(|s| s.as_ref().map_or(Player(0), |s| s.you))),
         owners,
+        last: computed(move || game.with(|g| g.as_ref().and_then(|g| g.last_turn().cloned()))),
         seq: computed(move || snapshot.with(|s| s.as_ref().map_or(0, |s| s.seq))),
         selection: signal((0, Selection::Idle)),
         metrics: computed(|| {
@@ -151,7 +155,9 @@ pub fn screen(controller: Controller, snapshot: Memo<Option<Snapshot>>) -> impl 
     let landscape = move || board.metrics.get().landscape;
     view()
         .flex_1()
-        .bg(backdrop)
+        .bg_linear_to_b()
+        .gradient_from(backdrop)
+        .gradient_to(board_shade)
         .items_center()
         .justify_center()
         .p_3()
@@ -198,7 +204,10 @@ fn grid(board: Board) -> impl IntoElement {
     let side = move || px(board.metrics.get().side());
     view()
         .relative()
-        .bg(board_bg)
+        .bg_linear_to_br()
+        .gradient_from(board_lit)
+        .gradient_to(board_shade)
+        .shadow_xl()
         .rounded(move || px(board.metrics.get().gap))
         .children(rows.collect::<Vec<_>>())
         .child(
@@ -253,7 +262,10 @@ fn token(board: Board, player: Player, index: u8) -> impl IntoElement {
         .size(move || px(size()))
         .rounded(move || px(corner(size(), index)))
         .border_2()
-        .bg(move || seat_color(player))
+        .bg_linear_to_br()
+        .gradient_from(move || seat_light(player))
+        .gradient_to(move || seat_color(player))
+        .shadow(piece_shadow())
         .border_color(move || if selected() { ink() } else { clear() })
         .scale(move || match (home(), previewing()) {
             (None, _) => HIDDEN_SCALE,
@@ -293,6 +305,12 @@ const SLIDE_MS: f32 = 280.0;
 /// Small rather than zero: a zero scale is a singular matrix, which browsers cannot
 /// interpolate from, so the pop would jump instead of animating.
 const HIDDEN_SCALE: f32 = 0.05;
+/// How long a claimed square takes to fill with its owner's colour.
+const CLAIM_MS: f32 = 450.0;
+/// How often a score counts up by one.
+const COUNT_MS: u64 = 70;
+/// How long "+N" stays beside a score after a claim.
+const BADGE_SHOWN: Duration = Duration::from_millis(2500);
 
 fn square_row(board: Board, r: u8) -> impl IntoElement {
     let cells = (0..=SIZE).flat_map(move |c| {
@@ -358,6 +376,14 @@ fn v_slot(board: Board, r: u8, c: u8) -> impl IntoElement {
 fn slot(board: Board, edge: Option<(Pos, Dir)>, horizontal: bool) -> impl IntoElement {
     let choice = move || edge.and_then(|(pos, dir)| board.wall_choice(pos, dir));
     let built = move || edge.is_some_and(|(pos, dir)| board.walled(pos, dir));
+    let newest = move || {
+        let (pos, dir) = edge?;
+        board.last.with(|l| {
+            let l = l.as_ref()?;
+            let id = Walls::edge_id(l.to, l.wall?)?;
+            (Walls::edge_id(pos, dir) == Some(id)).then_some(l.player)
+        })
+    };
     let length = move || px(board.metrics.get().cell);
     let thickness = move || px(board.metrics.get().gap);
     let grown = move || {
@@ -385,6 +411,13 @@ fn slot(board: Board, edge: Option<(Pos, Dir)>, horizontal: bool) -> impl IntoEl
                 board.press(Tap::Wall(dir));
             }
         });
+    // Shadows are not reactive, so each seat's glow is its own layer.
+    let view = (0..4_u8).fold(view, |view, seat| {
+        view.style_when(
+            move || newest() == Some(Player(seat)),
+            move |s| s.shadow(wall_glow(Player(seat))),
+        )
+    });
     if horizontal {
         view.scale_x(grown)
     } else {
@@ -395,6 +428,15 @@ fn slot(board: Board, edge: Option<(Pos, Dir)>, horizontal: bool) -> impl IntoEl
 fn square_view(board: Board, pos: Pos) -> impl IntoElement {
     let reachable = move || board.reach().contains(&pos);
     let is_destination = move || board.destination() == Some(pos);
+    let owner = move || board.owners.with(|o| o[pos.index()]);
+    // Footprints of the last move: the squares its piece left and crossed.
+    let trail = move || {
+        board.last.with(|l| {
+            l.as_ref()
+                .filter(|l| l.path().contains(&pos))
+                .map(|l| l.player)
+        })
+    };
     let size = move || px(board.metrics.get().cell);
     view()
         .size(size)
@@ -404,9 +446,19 @@ fn square_view(board: Board, pos: Pos) -> impl IntoElement {
         .justify_center()
         .role(AccessibilityRole::Button)
         .label(format!("Row {}, column {}", pos.row + 1, pos.col + 1))
-        .bg(move || match board.owners.with(|o| o[pos.index()]) {
-            Some(owner) => seat_color(owner).opacity(0.22),
+        .bg(move || match owner() {
+            Some(owner) => seat_color(owner).opacity(0.4),
             None => square(),
+        })
+        .shadow(tile_depth())
+        .transition_colors()
+        .duration(CLAIM_MS)
+        .delay(move || {
+            if owner().is_some() {
+                ripple_delay(board.last.with(|l| l.as_ref().map(|l| l.to)), pos)
+            } else {
+                0.0
+            }
         })
         .border_color(move || {
             if reachable() && !is_destination() {
@@ -417,6 +469,21 @@ fn square_view(board: Board, pos: Pos) -> impl IntoElement {
         })
         .on_press(move || board.press(Tap::Square(pos)))
         .child(when(is_destination, move || wall_picker(board, pos)))
+        .child(when(
+            move || trail().is_some() && !is_destination(),
+            move || footprint(board, trail),
+        ))
+}
+
+/// A small dot in the mover's colour on each square the last move passed through.
+fn footprint(
+    board: Board,
+    trail: impl Fn() -> Option<Player> + Copy + 'static,
+) -> impl IntoElement {
+    view()
+        .size(move || px(board.metrics.get().cell * 0.16))
+        .rounded_full()
+        .bg(move || trail().map_or_else(clear, |p| seat_color(p).opacity(0.6)))
 }
 
 /// Corner radius that draws a piece as its shape: a circle, or a softened square.
@@ -535,14 +602,13 @@ fn score_row(
     is_host: impl Fn() -> bool + Copy + 'static,
 ) -> impl IntoElement {
     let player = move || seat.with(|s| s.seat);
-    let stat = move || {
-        board.game.with(|g| {
-            g.as_ref().map_or_else(String::new, |g| {
-                let score = g.scores().get(player().index()).copied().unwrap_or(0);
-                format!("{score} sq · {} walls", g.walls_left(player()))
-            })
-        })
+    let shown = counted_score(board, player);
+    let walls_left = move || {
+        board
+            .game
+            .with(|g| g.as_ref().map_or(0, |g| g.walls_left(player())))
     };
+    let stat = move || format!("{} sq · {} walls", shown.get(), walls_left());
     let acting = move || board.game.with(|g| g.as_ref().and_then(Game::actor)) == Some(player());
     let away = move || seat.with(|s| s.occupant == Occupant::Guest && !s.connected);
     let can_autoplay = move || is_host() && away();
@@ -572,6 +638,7 @@ fn score_row(
                 .text_color(ink)
                 .truncate(),
         )
+        .child(claim_badge(board, player))
         .child(
             text(stat)
                 .text_xs()
@@ -624,4 +691,75 @@ fn score_row(
         })
         .child(top)
         .child(when(move || !tag().is_empty(), details))
+}
+
+/// A player's score as shown: it counts up a square at a time after a claim.
+fn counted_score(board: Board, player: impl Fn() -> Player + Copy + 'static) -> Signal<u32> {
+    let score = move || {
+        board.game.with(|g| {
+            g.as_ref()
+                .and_then(|g| g.scores().get(player().index()).copied())
+                .unwrap_or(0)
+        })
+    };
+    let shown = signal(0_u32);
+    effect(move || {
+        let goal = score();
+        spawn(async move {
+            while shown.get_untracked() != goal {
+                timer(Duration::from_millis(COUNT_MS)).await;
+                if untracked(score) != goal {
+                    break;
+                }
+                shown.set(count_toward(shown.get_untracked(), goal));
+            }
+        });
+    });
+    shown
+}
+
+/// "+N" beside a player's score for the squares a turn won them. It stays up for a moment
+/// even if the next player moves at once, so a claim never flashes by unseen.
+fn claim_badge(board: Board, player: impl Fn() -> Player + Copy + 'static) -> impl IntoElement {
+    let gained = move || {
+        board.last.with(|l| {
+            l.as_ref()
+                .and_then(|l| l.claimed.get(player().index()).copied())
+                .unwrap_or(0)
+        })
+    };
+    let shown = signal(0_u32);
+    let shows = signal(0_u64);
+    // The timer belongs to the badge, not the effect: the next turn re-runs the effect, and
+    // that would cancel a timer it owned.
+    let owner = Owner::current();
+    effect(move || {
+        let n = gained();
+        if n == 0 {
+            return;
+        }
+        let id = shows.get_untracked() + 1;
+        shows.set(id);
+        shown.set(n);
+        owner.run(|| {
+            spawn(async move {
+                timer(BADGE_SHOWN).await;
+                if shows.get_untracked() == id {
+                    shown.set(0);
+                }
+            })
+        });
+    });
+    when(
+        move || shown.get() > 0,
+        move || {
+            text(move || format!("+{}", shown.get()))
+                .text_xs()
+                .font_weight(FontWeight::BOLD)
+                .px_1p5()
+                .rounded_full()
+                .bg(move || seat_color(player()))
+                .text_color(backdrop)
+        },
+    )
 }

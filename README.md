@@ -23,7 +23,8 @@ Design: `docs/superpowers/specs/2026-12-02-fenceline-design.md`.
 - Walls: 20 each with 2 players, 16 with 3, 14 with 4.
 - The game ends when no closed region holds more than one player's pieces, or when nobody
   who shares a region has walls left.
-- You score every square of each region that holds only your pieces. A shared region scores
+- You score every square of each region that holds only your pieces, and those squares fill
+  with your colour the moment the region closes. A shared region scores
   for nobody. Most squares wins. A tie goes to whoever has the largest single region, then
   the win is shared.
 
