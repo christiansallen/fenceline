@@ -4,12 +4,17 @@
 //! slots) and square rows (vertical wall slots and squares), so walls sit on the edges
 //! between squares with no absolute positioning.
 
+use std::time::Duration;
+
 use fenceline_core::board::{Dir, Pos, SIZE};
 use fenceline_core::game::{Game, Phase, Player};
+use fenceline_core::rules::{Shape, shape};
 use fenceline_net::{Occupant, SeatInfo, Snapshot, Stage};
 use nsh_core::prelude::*;
 
-use super::model::{Metrics, Selection, Tap, board_metrics, short_name, status_line, tap};
+use super::model::{
+    Metrics, Selection, Tap, board_metrics, short_name, square_origin, status_line, tap,
+};
 use super::notice;
 use super::style::{
     backdrop, board_bg, button, danger, frame, ink, muted, panel, panel_border, seat_color, square,
@@ -73,10 +78,6 @@ impl Board {
             Selection::Destination { to, .. } => Some(to),
             _ => None,
         }
-    }
-
-    fn piece_at(&self, pos: Pos) -> Option<(Player, u8)> {
-        self.game.with(|g| g.as_ref().and_then(|g| g.piece_at(pos)))
     }
 
     fn wall_owner(&self, pos: Pos, dir: Dir) -> Option<Player> {
@@ -187,10 +188,92 @@ fn grid(board: Board) -> impl IntoElement {
         let squares = (r < SIZE).then(|| square_row(board, r).into_element());
         std::iter::once(walls).chain(squares)
     });
+    let players = board
+        .game
+        .with_untracked(|g| g.as_ref().map_or(0, Game::players));
+    let tokens = (0..players).flat_map(move |p| {
+        let player = Player(u8::try_from(p).unwrap_or(0));
+        (0..2).map(move |i| token(board, player, i).into_element())
+    });
+    let side = move || px(board.metrics.get().side());
     view()
+        .relative()
         .bg(board_bg)
         .rounded(move || px(board.metrics.get().gap))
         .children(rows.collect::<Vec<_>>())
+        .child(
+            // Pieces live in their own layer, one view each for the whole game, so a move
+            // can slide; taps fall through to the squares underneath.
+            view()
+                .absolute()
+                .size(side)
+                .pointer_events(PointerEvents::None)
+                .children(tokens.collect::<Vec<_>>()),
+        )
+}
+
+/// One piece, slid to its square. While its owner picks a wall it waits, shrunk, at its
+/// destination inside the wall picker. It only starts sliding once it has been on the board
+/// for a moment, so a newly placed piece pops in where it lands instead of flying in.
+fn token(board: Board, player: Player, index: u8) -> impl IntoElement {
+    let home = move || {
+        board.game.with(|g| {
+            g.as_ref()
+                .and_then(|g| g.pieces(player).get(usize::from(index)).copied())
+        })
+    };
+    let previewing = move || match board.selection() {
+        Selection::Destination { piece, to } if player == board.me.get() && piece == index => {
+            Some(to)
+        }
+        _ => None,
+    };
+    let at = move || previewing().or_else(home);
+    let selected = move || player == board.me.get() && board.selection() == Selection::Piece(index);
+    let settled = signal(false);
+    effect(move || {
+        if home().is_some() {
+            if !settled.get_untracked() {
+                spawn(async move {
+                    timer(Duration::from_millis(80)).await;
+                    settled.set(home().is_some());
+                });
+            }
+        } else {
+            settled.set(false);
+        }
+    });
+    let offset = move |horizontal: bool| {
+        let m = board.metrics.get();
+        let (x, y) = at().map_or((0.0, 0.0), |pos| square_origin(m, pos));
+        px(if horizontal { x } else { y })
+    };
+    let size = move || board.metrics.get().cell * 0.62;
+    let inner = view()
+        .size(move || px(size()))
+        .rounded(move || px(corner(size(), index)))
+        .border_2()
+        .bg(move || seat_color(player))
+        .border_color(move || if selected() { ink() } else { clear() })
+        .scale(move || match (home(), previewing()) {
+            (None, _) => HIDDEN_SCALE,
+            (Some(_), Some(_)) => 0.5,
+            (Some(_), None) => 1.0,
+        })
+        .transition_all()
+        .duration(POP_MS)
+        .ease_bezier(0.34, 1.56, 0.64, 1.0);
+    view()
+        .absolute()
+        .size(move || px(board.metrics.get().cell))
+        .items_center()
+        .justify_center()
+        .translate_x(move || offset(true))
+        .translate_y(move || offset(false))
+        .transition_transform()
+        .duration(move || if settled.get() { SLIDE_MS } else { 0.0 })
+        .ease_in_out()
+        .child(inner)
 }
 
 /// Posts and horizontal wall slots along the top edge of row `r` (r == SIZE is the bottom).
@@ -205,6 +288,8 @@ fn wall_row(board: Board, r: u8) -> impl IntoElement {
 
 /// How long a piece or wall takes to pop in; the curve overshoots a little, then settles.
 const POP_MS: f32 = 320.0;
+/// How long a piece takes to slide to its new square.
+const SLIDE_MS: f32 = 280.0;
 /// Small rather than zero: a zero scale is a singular matrix, which browsers cannot
 /// interpolate from, so the pop would jump instead of animating.
 const HIDDEN_SCALE: f32 = 0.05;
@@ -331,54 +416,15 @@ fn square_view(board: Board, pos: Pos) -> impl IntoElement {
             }
         })
         .on_press(move || board.press(Tap::Square(pos)))
-        .child(dynamic(move || {
-            if is_destination() {
-                wall_picker(board, pos).into_element()
-            } else {
-                piece(board, pos).into_element()
-            }
-        }))
+        .child(when(is_destination, move || wall_picker(board, pos)))
 }
 
-fn piece(board: Board, pos: Pos) -> impl IntoElement {
-    let selected = move || {
-        let me = board.me.get();
-        match (board.selection(), board.piece_at(pos)) {
-            (Selection::Piece(i), Some((owner, piece))) => owner == me && piece == i,
-            _ => false,
-        }
-    };
-    view()
-        .size(move || px(board.metrics.get().cell * 0.62))
-        .rounded_full()
-        .border_2()
-        .bg(move || match board.piece_at(pos) {
-            // The moving piece is drawn at its destination while the wall is chosen.
-            Some(_) if moving_from(board) == Some(pos) => clear(),
-            Some((owner, _)) => seat_color(owner),
-            None => clear(),
-        })
-        .border_color(move || if selected() { ink() } else { clear() })
-        .scale(move || {
-            let shown = board.piece_at(pos).is_some() && moving_from(board) != Some(pos);
-            if shown { 1.0 } else { HIDDEN_SCALE }
-        })
-        .transition_all()
-        .duration(POP_MS)
-        .ease_bezier(0.34, 1.56, 0.64, 1.0)
-}
-
-/// The square the selected piece leaves, while a destination other than it is chosen.
-fn moving_from(board: Board) -> Option<Pos> {
-    let Selection::Destination { piece, to } = board.selection() else {
-        return None;
-    };
-    let me = board.me.get();
-    let from = board.game.with(|g| {
-        g.as_ref()
-            .and_then(|g| g.pieces(me).get(usize::from(piece)).copied())
-    })?;
-    (from != to).then_some(from)
+/// Corner radius that draws a piece as its shape: a circle, or a softened square.
+fn corner(size: f32, piece: u8) -> f32 {
+    match shape(piece) {
+        Shape::Circle => size / 2.0,
+        Shape::Square => size * 0.18,
+    }
 }
 
 /// Inside the chosen destination: the moving piece in the middle and a bar on each open
@@ -398,10 +444,8 @@ fn wall_picker(board: Board, pos: Pos) -> impl IntoElement {
         }))
     };
     let blank = move || view().size(third);
-    let middle = view()
-        .size(third)
-        .rounded_full()
-        .bg(move || seat_color(board.me.get()));
+    // The moving piece itself waits in the middle, drawn by the piece layer.
+    let middle = blank();
     view()
         .child(
             view()

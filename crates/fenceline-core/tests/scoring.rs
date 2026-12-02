@@ -84,7 +84,7 @@ fn one_player_out_of_walls_keeps_moving() {
     game.apply(Player(0), turn(0, p(0, 1), Some(Dir::South)))
         .unwrap();
     assert_eq!(game.actor(), Some(Player(1)));
-    assert_eq!(game.walls_left(Player(0)), 15);
+    assert_eq!(game.walls_left(Player(0)), 19);
 }
 
 #[test]

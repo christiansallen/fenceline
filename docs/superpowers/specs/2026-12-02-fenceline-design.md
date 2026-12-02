@@ -37,8 +37,12 @@ show's or publisher's game, and must not use their name, art or branding.
   is always closed.
 - **Pieces:** each player has 2 pieces. Before play, players place pieces one at a time on
   empty squares in snake order (1-2-3-3-2-1 for three players).
-- **Turn:** one action: move one of your pieces 1 or 2 steps orthogonally (a 2-step move
-  may turn once), then place a wall. Walls, pieces and the border block movement. Only a
+- **Piece shapes:** a player's first piece is a circle, which steps one square in any of
+  eight directions; a diagonal step needs at least one of the two routes around the corner
+  free of walls (a piece on the corner square does not block it). The second piece is a
+  square, which moves one or two squares in a straight orthogonal line and cannot jump a
+  piece or a wall.
+- **Turn:** one action: move one of your pieces, then place a wall. Walls, pieces and the border block movement. Only a
   player none of whose pieces can move stays put instead (and still walls if they can), so
   nobody ever has to pass.
 - **Walls are required:** if you have walls left and the square your piece ends on has an
@@ -47,7 +51,7 @@ show's or publisher's game, and must not use their name, art or branding.
   your pieces is walled in or you have no walls left; otherwise you could pass forever.
   A square you moved into always has the open side you came through, so a wall is always
   possible after a real move.
-- **Wall supply:** 16 walls each with 2 players, 12 with 3, 10 with 4.
+- **Wall supply:** 20 walls each with 2 players, 16 with 3, 14 with 4.
 - **End:** the game ends as soon as either (a) every closed region holds pieces of at most
   one player, or (b) no player who shares a region has walls left. Only a player with a
   piece in a region can wall it, so after (b) no score can change; together with required
@@ -111,7 +115,7 @@ A Cargo workspace modelled on cards' split:
 ## Builder's calls (made while writing this; check them)
 
 - Rule numbers (board size, wall supplies) live as named constants in `fenceline-core`.
-- The wire message for a turn is one `Act(Turn { piece, to, wall })`; the core checks the destination is reachable in 0-2 steps and the wall is legal.
+- The wire message for a turn is one `Act(Turn { piece, to, wall })`; the core checks the destination is reachable for that piece's shape and the wall is legal.
 - The room code stays the same when the host resumes, so guests rejoin without a new code.
 - Guests cannot join a game already in progress unless they are reclaiming their own seat.
 

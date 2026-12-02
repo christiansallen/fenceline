@@ -2,6 +2,7 @@
 
 use fenceline_core::board::{Dir, Pos, SIZE};
 use fenceline_core::game::{Action, Game, Phase, Player};
+use fenceline_core::rules::{Shape, shape};
 use fenceline_net::{Occupant, SeatInfo, Snapshot, Stage};
 
 /// Space around the board.
@@ -46,6 +47,12 @@ pub fn board_metrics(width: f32, height: f32) -> Metrics {
         gap,
         landscape,
     }
+}
+
+/// Top-left corner of a square within the board, past the frame and the wall slots.
+pub fn square_origin(m: Metrics, pos: Pos) -> (f32, f32) {
+    let at = |i: u8| m.gap + f32::from(i) * (m.cell + m.gap);
+    (at(pos.col), at(pos.row))
 }
 
 /// How far a player has got in choosing their turn.
@@ -143,7 +150,11 @@ pub fn status_line(snapshot: &Snapshot, selection: Selection) -> String {
     }
     match game.actor() {
         Some(actor) if actor == snapshot.you => match (game.phase(), selection) {
-            (Phase::Placing, _) => "Your turn: place a piece".into(),
+            (Phase::Placing, _) => match shape(piece_id(game.pieces(snapshot.you).len())) {
+                Shape::Circle => "Your turn: place your circle",
+                Shape::Square => "Your turn: place your square",
+            }
+            .into(),
             (_, Selection::Idle) => "Your turn: pick a piece to move".into(),
             (_, Selection::Piece(_)) => "Tap a highlighted square to move there".into(),
             (_, Selection::Destination { .. }) => {
@@ -157,6 +168,10 @@ pub fn status_line(snapshot: &Snapshot, selection: Selection) -> String {
 
 /// How a seat is named in tight spots: people by first name; computer players in full,
 /// since every one of them is "Bot" first.
+fn piece_id(count: usize) -> u8 {
+    u8::try_from(count).unwrap_or(u8::MAX)
+}
+
 pub fn short_name(seat: &SeatInfo) -> String {
     match seat.occupant {
         Occupant::Ai => seat.name.clone(),
@@ -350,7 +365,7 @@ mod tests {
         );
         assert_eq!(
             status_line(&snapshot(Game::new(2).unwrap(), 0), Selection::Idle),
-            "Your turn: place a piece"
+            "Your turn: place your circle"
         );
     }
 
@@ -360,6 +375,20 @@ mod tests {
         assert_eq!(initials("Hana Host"), "HH");
         assert_eq!(initials("Bot Ada"), "BA");
         assert_eq!(initials("Cy"), "C");
+    }
+
+    #[test]
+    fn square_origins_step_by_cell_and_gap() {
+        let m = Metrics {
+            cell: 40.0,
+            gap: 6.0,
+            landscape: false,
+        };
+        let p = |r, c| Pos::new(r, c).unwrap();
+        assert_eq!(square_origin(m, p(0, 0)), (6.0, 6.0));
+        assert_eq!(square_origin(m, p(2, 1)), (52.0, 98.0));
+        let (x, _) = square_origin(m, p(0, SIZE - 1));
+        assert_eq!(x + m.cell + m.gap, m.side());
     }
 
     #[test]

@@ -25,7 +25,9 @@ fn turn(piece: u8, to: Pos, wall: Option<Dir>) -> Action {
 fn unsupported_player_counts_are_refused() {
     assert!(Game::new(1).is_err());
     assert!(Game::new(5).is_err());
-    assert_eq!(Game::new(3).unwrap().walls_left(Player(2)), 12);
+    assert_eq!(Game::new(2).unwrap().walls_left(Player(1)), 20);
+    assert_eq!(Game::new(3).unwrap().walls_left(Player(2)), 16);
+    assert_eq!(Game::new(4).unwrap().walls_left(Player(3)), 14);
 }
 
 #[test]
@@ -77,16 +79,59 @@ fn cannot_pass_through_piece() {
     assert!(!game.destinations(Player(1), 0).contains(&p(3, 3)));
 }
 
+fn sorted(mut v: Vec<Pos>) -> Vec<Pos> {
+    v.sort();
+    v
+}
+
 #[test]
-fn reaches_up_to_two_steps_with_one_turn() {
+fn circle_steps_one_square_in_any_of_eight_directions() {
+    // Player 1's first piece (the circle) sits in the corner at (6, 6).
     let game = placed(2, &[(0, 0), (6, 6), (6, 0), (0, 6)]);
-    let reach = game.destinations(Player(1), 0);
-    for spot in [p(5, 6), p(4, 6), p(5, 5), p(6, 5), p(6, 4)] {
-        assert!(reach.contains(&spot), "{spot:?}");
-    }
-    assert!(!reach.contains(&p(4, 5)));
-    assert!(!reach.contains(&p(6, 6)), "staying put is not a move");
-    assert_eq!(reach.len(), 5);
+    assert_eq!(
+        sorted(game.destinations(Player(1), 0)),
+        vec![p(5, 5), p(5, 6), p(6, 5)]
+    );
+    let open = placed(2, &[(0, 0), (3, 3), (6, 0), (0, 6)]);
+    assert_eq!(open.destinations(Player(1), 0).len(), 8);
+}
+
+#[test]
+fn circle_diagonal_needs_one_open_route_around_the_corner() {
+    let one_wall = placed(2, &[(0, 0), (6, 6), (6, 0), (0, 6)]).with_wall(p(6, 6), Dir::North);
+    assert!(one_wall.destinations(Player(1), 0).contains(&p(5, 5)));
+    let sealed = one_wall.with_wall(p(6, 6), Dir::West);
+    assert!(!sealed.destinations(Player(1), 0).contains(&p(5, 5)));
+    let far_corner = placed(2, &[(0, 0), (6, 6), (6, 0), (0, 6)])
+        .with_wall(p(5, 6), Dir::West)
+        .with_wall(p(6, 5), Dir::North);
+    assert!(!far_corner.destinations(Player(1), 0).contains(&p(5, 5)));
+}
+
+#[test]
+fn circle_slips_diagonally_past_a_piece_on_the_corner() {
+    let game = placed(2, &[(5, 6), (6, 6), (6, 0), (0, 6)]);
+    assert!(game.destinations(Player(1), 0).contains(&p(5, 5)));
+}
+
+#[test]
+fn square_moves_one_or_two_in_a_straight_line() {
+    // Player 1's second piece (the square) sits in the corner at (6, 0).
+    let game = placed(2, &[(0, 0), (6, 6), (6, 0), (0, 6)]);
+    assert_eq!(
+        sorted(game.destinations(Player(1), 1)),
+        vec![p(4, 0), p(5, 0), p(6, 1), p(6, 2)]
+    );
+    assert!(!game.destinations(Player(1), 1).contains(&p(5, 1)));
+}
+
+#[test]
+fn square_cannot_jump_a_piece() {
+    let game = placed(2, &[(0, 0), (6, 6), (6, 0), (5, 0)]);
+    assert_eq!(
+        sorted(game.destinations(Player(1), 1)),
+        vec![p(6, 1), p(6, 2)]
+    );
 }
 
 #[test]
@@ -96,7 +141,7 @@ fn one_step_move_then_wall() {
         .unwrap();
     assert_eq!(game.pieces(Player(1))[0], p(5, 6));
     assert!(!game.walls().is_open(p(5, 6), Dir::North));
-    assert_eq!(game.walls_left(Player(1)), 15);
+    assert_eq!(game.walls_left(Player(1)), 19);
     assert_eq!(game.actor(), Some(Player(0)));
 }
 
@@ -184,7 +229,7 @@ fn boxed_pieces_only_may_pass_without_a_wall() {
         .with_wall(p(6, 6), Dir::West);
     assert_eq!(game.legal_actions(Player(1)).len(), 2);
     game.apply(Player(1), turn(0, p(6, 6), None)).unwrap();
-    assert_eq!(game.walls_left(Player(1)), 16);
+    assert_eq!(game.walls_left(Player(1)), 20);
 }
 
 #[test]

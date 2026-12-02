@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::board::{Dir, Pos, Walls};
 use crate::regions::{Region, regions};
-use crate::rules::{PIECES_PER_PLAYER, wall_supply};
+use crate::rules::{PIECES_PER_PLAYER, Shape, shape, wall_supply};
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Player(pub u8);
@@ -170,7 +170,7 @@ impl Game {
         if !self.can_move(player) {
             return vec![start];
         }
-        self.reach(start)
+        self.reach(start, piece)
     }
 
     /// Who built the wall on this edge; None for an open edge, the border, or a wall that
@@ -186,31 +186,47 @@ impl Game {
     fn can_move(&self, player: Player) -> bool {
         self.pieces(player)
             .iter()
-            .any(|&pos| !self.reach(pos).is_empty())
+            .enumerate()
+            .any(|(i, &pos)| !self.reach(pos, piece_id(i)).is_empty())
     }
 
-    /// Empty squares 1 or 2 steps from `start`; walls, pieces and the border block.
-    fn reach(&self, start: Pos) -> Vec<Pos> {
-        let mut seen = vec![start];
-        let mut frontier = vec![start];
-        for _ in 0..2 {
-            let mut next = Vec::new();
-            for &pos in &frontier {
-                for dir in Dir::ALL {
-                    let Some(to) = pos.step(dir) else { continue };
-                    if self.walls.is_open(pos, dir)
-                        && self.piece_at(to).is_none()
-                        && !seen.contains(&to)
-                    {
-                        seen.push(to);
-                        next.push(to);
-                    }
+    /// Empty squares `piece` can step to from `start`. Walls, pieces and the border block.
+    /// A diagonal needs one of the two routes around its corner open to walls, so a circle
+    /// never leaves its region; a piece standing on the corner does not stop it.
+    fn reach(&self, start: Pos, piece: u8) -> Vec<Pos> {
+        let open = |from: Pos, dir: Dir| self.walls.is_open(from, dir);
+        let empty = |pos: Pos| self.piece_at(pos).is_none();
+        let mut reach = Vec::new();
+        for dir in Dir::ALL {
+            let Some(one) = start.step(dir).filter(|&to| open(start, dir) && empty(to)) else {
+                continue;
+            };
+            reach.push(one);
+            if shape(piece) == Shape::Square
+                && let Some(two) = one.step(dir).filter(|&to| open(one, dir) && empty(to))
+            {
+                reach.push(two);
+            }
+        }
+        if shape(piece) == Shape::Circle {
+            for (a, b) in [
+                (Dir::North, Dir::East),
+                (Dir::North, Dir::West),
+                (Dir::South, Dir::East),
+                (Dir::South, Dir::West),
+            ] {
+                let Some(to) = start.step(a).and_then(|p| p.step(b)) else {
+                    continue;
+                };
+                let via = |first: Dir, second: Dir| {
+                    open(start, first) && start.step(first).is_some_and(|mid| open(mid, second))
+                };
+                if empty(to) && (via(a, b) || via(b, a)) {
+                    reach.push(to);
                 }
             }
-            frontier = next;
         }
-        seen.remove(0);
-        seen
+        reach
     }
 
     /// Every action `player` may take now; empty when it is not their turn.
