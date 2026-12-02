@@ -1,0 +1,300 @@
+//! Game state: placement, turns and their validation.
+
+use serde::{Deserialize, Serialize};
+
+use crate::board::{Dir, Pos, Walls};
+use crate::rules::{PIECES_PER_PLAYER, wall_supply};
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Player(pub u8);
+
+impl Player {
+    pub fn index(self) -> usize {
+        usize::from(self.0)
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub enum Action {
+    /// Puts the next piece on an empty square (placement phase).
+    Place(Pos),
+    /// Moves `piece` 0-2 steps to `to`, then builds `wall` on one of `to`'s open sides.
+    Turn {
+        piece: u8,
+        to: Pos,
+        wall: Option<Dir>,
+    },
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    Placing,
+    Playing,
+    Over,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rejection {
+    NotYourTurn,
+    WrongPhase,
+    Occupied,
+    NoSuchPiece,
+    Unreachable,
+    WallRequired,
+    WallNotAllowed,
+    WallTaken,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SetupError {
+    UnsupportedPlayers,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub enum Event {
+    Placed {
+        player: Player,
+        pos: Pos,
+    },
+    Moved {
+        player: Player,
+        piece: u8,
+        from: Pos,
+        to: Pos,
+    },
+    Walled {
+        player: Player,
+        pos: Pos,
+        dir: Dir,
+    },
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Game {
+    walls: Walls,
+    pieces: Vec<Vec<Pos>>,
+    walls_left: Vec<u8>,
+    phase: Phase,
+    /// Placements made so far, which indexes the snake order.
+    placed: usize,
+    /// Whose turn it is while playing.
+    turn: Player,
+}
+
+impl Game {
+    pub fn new(players: usize) -> Result<Game, SetupError> {
+        let supply = wall_supply(players).ok_or(SetupError::UnsupportedPlayers)?;
+        Ok(Game {
+            walls: Walls::default(),
+            pieces: vec![Vec::new(); players],
+            walls_left: vec![supply; players],
+            phase: Phase::Placing,
+            placed: 0,
+            turn: Player(0),
+        })
+    }
+
+    pub fn players(&self) -> usize {
+        self.pieces.len()
+    }
+
+    pub fn phase(&self) -> Phase {
+        self.phase
+    }
+
+    pub fn walls(&self) -> &Walls {
+        &self.walls
+    }
+
+    pub fn walls_left(&self, player: Player) -> u8 {
+        self.walls_left.get(player.index()).copied().unwrap_or(0)
+    }
+
+    pub fn pieces(&self, player: Player) -> &[Pos] {
+        self.pieces.get(player.index()).map_or(&[], Vec::as_slice)
+    }
+
+    pub fn piece_at(&self, pos: Pos) -> Option<(Player, u8)> {
+        self.pieces.iter().enumerate().find_map(|(player, pieces)| {
+            let piece = pieces.iter().position(|&p| p == pos)?;
+            Some((player_at(player), piece_id(piece)))
+        })
+    }
+
+    /// Who acts next; None once the game is over.
+    pub fn actor(&self) -> Option<Player> {
+        match self.phase {
+            Phase::Placing => Some(self.placer(self.placed)),
+            Phase::Playing => Some(self.turn),
+            Phase::Over => None,
+        }
+    }
+
+    /// Squares `piece` can end on: 0, 1 or 2 orthogonal steps through open edges and
+    /// empty squares, its own square included.
+    pub fn destinations(&self, player: Player, piece: u8) -> Vec<Pos> {
+        let Some(&start) = self.pieces(player).get(usize::from(piece)) else {
+            return Vec::new();
+        };
+        let mut reach = vec![start];
+        let mut frontier = vec![start];
+        for _ in 0..2 {
+            let mut next = Vec::new();
+            for &pos in &frontier {
+                for dir in Dir::ALL {
+                    let Some(to) = pos.step(dir) else { continue };
+                    if self.walls.is_open(pos, dir)
+                        && self.piece_at(to).is_none()
+                        && !reach.contains(&to)
+                    {
+                        reach.push(to);
+                        next.push(to);
+                    }
+                }
+            }
+            frontier = next;
+        }
+        reach
+    }
+
+    /// Every action `player` may take now; empty when it is not their turn.
+    pub fn legal_actions(&self, player: Player) -> Vec<Action> {
+        if self.actor() != Some(player) {
+            return Vec::new();
+        }
+        match self.phase {
+            Phase::Placing => Pos::all()
+                .filter(|&pos| self.piece_at(pos).is_none())
+                .map(Action::Place)
+                .collect(),
+            Phase::Playing => (0..self.pieces(player).len())
+                .map(piece_id)
+                .flat_map(|piece| {
+                    self.destinations(player, piece)
+                        .into_iter()
+                        .flat_map(move |to| {
+                            self.wall_options(player, to)
+                                .into_iter()
+                                .map(move |wall| Action::Turn { piece, to, wall })
+                        })
+                })
+                .collect(),
+            Phase::Over => Vec::new(),
+        }
+    }
+
+    pub fn apply(&mut self, player: Player, action: Action) -> Result<Vec<Event>, Rejection> {
+        if self.actor() != Some(player) {
+            return Err(if self.phase == Phase::Over {
+                Rejection::WrongPhase
+            } else {
+                Rejection::NotYourTurn
+            });
+        }
+        match (self.phase, action) {
+            (Phase::Placing, Action::Place(pos)) => self.place(player, pos),
+            (Phase::Playing, Action::Turn { piece, to, wall }) => {
+                self.take_turn(player, piece, to, wall)
+            }
+            _ => Err(Rejection::WrongPhase),
+        }
+    }
+
+    /// Test and tooling hook: sets a player's remaining walls.
+    #[doc(hidden)]
+    pub fn with_walls_left(mut self, player: Player, walls: u8) -> Game {
+        if let Some(left) = self.walls_left.get_mut(player.index()) {
+            *left = walls;
+        }
+        self
+    }
+
+    /// The wall choices a turn ending on `to` allows: one per open side, or only `None`
+    /// when the player has no walls left or `to` has no open side.
+    fn wall_options(&self, player: Player, to: Pos) -> Vec<Option<Dir>> {
+        let sides = self.walls.open_sides(to);
+        if self.walls_left(player) == 0 || sides.is_empty() {
+            vec![None]
+        } else {
+            sides.into_iter().map(Some).collect()
+        }
+    }
+
+    /// The player who makes placement number `n`: seats in order, then back again.
+    fn placer(&self, n: usize) -> Player {
+        let players = self.players();
+        let lap = n % (2 * players);
+        player_at(if lap < players {
+            lap
+        } else {
+            2 * players - 1 - lap
+        })
+    }
+
+    fn place(&mut self, player: Player, pos: Pos) -> Result<Vec<Event>, Rejection> {
+        if self.piece_at(pos).is_some() {
+            return Err(Rejection::Occupied);
+        }
+        self.pieces[player.index()].push(pos);
+        self.placed += 1;
+        if self.placed == self.players() * PIECES_PER_PLAYER {
+            self.phase = Phase::Playing;
+            self.turn = self.next_seat(player);
+        }
+        Ok(vec![Event::Placed { player, pos }])
+    }
+
+    fn take_turn(
+        &mut self,
+        player: Player,
+        piece: u8,
+        to: Pos,
+        wall: Option<Dir>,
+    ) -> Result<Vec<Event>, Rejection> {
+        let from = *self
+            .pieces(player)
+            .get(usize::from(piece))
+            .ok_or(Rejection::NoSuchPiece)?;
+        if !self.destinations(player, piece).contains(&to) {
+            return Err(Rejection::Unreachable);
+        }
+        let options = self.wall_options(player, to);
+        if !options.contains(&wall) {
+            return Err(match wall {
+                None => Rejection::WallRequired,
+                Some(_) if options == [None] => Rejection::WallNotAllowed,
+                Some(_) => Rejection::WallTaken,
+            });
+        }
+        self.pieces[player.index()][usize::from(piece)] = to;
+        let mut events = vec![Event::Moved {
+            player,
+            piece,
+            from,
+            to,
+        }];
+        if let Some(dir) = wall {
+            self.walls.place(to, dir);
+            self.walls_left[player.index()] -= 1;
+            events.push(Event::Walled {
+                player,
+                pos: to,
+                dir,
+            });
+        }
+        self.turn = self.next_seat(player);
+        Ok(events)
+    }
+
+    fn next_seat(&self, player: Player) -> Player {
+        player_at((player.index() + 1) % self.players())
+    }
+}
+
+fn player_at(index: usize) -> Player {
+    Player(u8::try_from(index).expect("at most four players"))
+}
+
+fn piece_id(index: usize) -> u8 {
+    u8::try_from(index).expect("two pieces per player")
+}

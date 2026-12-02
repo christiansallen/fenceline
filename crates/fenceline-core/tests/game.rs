@@ -1,0 +1,162 @@
+use fenceline_core::board::{Dir, Pos};
+use fenceline_core::game::{Action, Game, Phase, Player, Rejection};
+
+fn p(row: u8, col: u8) -> Pos {
+    Pos::new(row, col).expect("on the board")
+}
+
+/// Places every piece in the given order and returns the game, now in play.
+fn placed(players: usize, spots: &[(u8, u8)]) -> Game {
+    let mut game = Game::new(players).expect("supported");
+    for &(row, col) in spots {
+        let actor = game.actor().expect("someone places");
+        game.apply(actor, Action::Place(p(row, col)))
+            .expect("legal placement");
+    }
+    assert_eq!(game.phase(), Phase::Playing);
+    game
+}
+
+fn turn(piece: u8, to: Pos, wall: Option<Dir>) -> Action {
+    Action::Turn { piece, to, wall }
+}
+
+#[test]
+fn unsupported_player_counts_are_refused() {
+    assert!(Game::new(1).is_err());
+    assert!(Game::new(5).is_err());
+    assert_eq!(Game::new(3).unwrap().walls_left(Player(2)), 12);
+}
+
+#[test]
+fn snake_placement_order_for_three() {
+    let mut game = Game::new(3).unwrap();
+    let mut order = Vec::new();
+    for spot in 0..6 {
+        let actor = game.actor().unwrap();
+        order.push(actor.0);
+        game.apply(actor, Action::Place(p(0, spot))).unwrap();
+    }
+    assert_eq!(order, vec![0, 1, 2, 2, 1, 0]);
+}
+
+#[test]
+fn play_starts_with_player_one() {
+    let game = placed(2, &[(0, 0), (6, 6), (6, 0), (0, 6)]);
+    assert_eq!(game.actor(), Some(Player(1)));
+    assert_eq!(game.pieces(Player(1)), &[p(6, 6), p(6, 0)]);
+}
+
+#[test]
+fn cannot_place_on_occupied() {
+    let mut game = Game::new(2).unwrap();
+    game.apply(Player(0), Action::Place(p(3, 3))).unwrap();
+    assert_eq!(
+        game.apply(Player(1), Action::Place(p(3, 3))),
+        Err(Rejection::Occupied)
+    );
+}
+
+#[test]
+fn two_step_blocked_by_wall() {
+    let mut game = placed(2, &[(0, 0), (6, 6), (6, 0), (0, 6)]);
+    game.apply(Player(1), turn(1, p(6, 0), Some(Dir::East)))
+        .unwrap();
+    game.apply(Player(0), turn(0, p(0, 0), Some(Dir::East)))
+        .unwrap();
+    assert_eq!(
+        game.apply(Player(1), turn(1, p(6, 2), Some(Dir::North))),
+        Err(Rejection::Unreachable)
+    );
+    assert!(!game.destinations(Player(1), 1).contains(&p(6, 1)));
+}
+
+#[test]
+fn cannot_pass_through_piece() {
+    let mut game = placed(2, &[(3, 3), (3, 4), (6, 6), (0, 0)]);
+    assert_eq!(
+        game.apply(Player(1), turn(0, p(3, 2), Some(Dir::North))),
+        Err(Rejection::Unreachable)
+    );
+    assert!(!game.destinations(Player(1), 0).contains(&p(3, 3)));
+}
+
+#[test]
+fn reaches_up_to_two_steps_with_one_turn() {
+    let game = placed(2, &[(0, 0), (6, 6), (6, 0), (0, 6)]);
+    let reach = game.destinations(Player(1), 0);
+    for spot in [p(6, 6), p(5, 6), p(4, 6), p(5, 5), p(6, 5), p(6, 4)] {
+        assert!(reach.contains(&spot), "{spot:?}");
+    }
+    assert!(!reach.contains(&p(4, 5)));
+    assert_eq!(reach.len(), 6);
+}
+
+#[test]
+fn zero_step_move_is_legal() {
+    let mut game = placed(2, &[(0, 0), (6, 6), (6, 0), (0, 6)]);
+    game.apply(Player(1), turn(0, p(6, 6), Some(Dir::North)))
+        .unwrap();
+    assert!(!game.walls().is_open(p(6, 6), Dir::North));
+    assert_eq!(game.walls_left(Player(1)), 15);
+    assert_eq!(game.actor(), Some(Player(0)));
+}
+
+#[test]
+fn wall_required_when_available() {
+    let mut game = placed(2, &[(0, 0), (6, 6), (6, 0), (0, 6)]);
+    assert_eq!(
+        game.apply(Player(1), turn(0, p(5, 6), None)),
+        Err(Rejection::WallRequired)
+    );
+}
+
+#[test]
+fn wall_must_be_open() {
+    let mut game = placed(2, &[(0, 0), (6, 6), (6, 0), (0, 6)]);
+    assert_eq!(
+        game.apply(Player(1), turn(0, p(6, 6), Some(Dir::East))),
+        Err(Rejection::WallTaken)
+    );
+}
+
+#[test]
+fn wall_not_allowed_when_supply_empty() {
+    let mut game = placed(2, &[(0, 0), (6, 6), (6, 0), (0, 6)]).with_walls_left(Player(1), 0);
+    assert_eq!(
+        game.apply(Player(1), turn(0, p(5, 6), Some(Dir::North))),
+        Err(Rejection::WallNotAllowed)
+    );
+    game.apply(Player(1), turn(0, p(5, 6), None)).unwrap();
+    assert_eq!(game.actor(), Some(Player(0)));
+}
+
+#[test]
+fn rejects_out_of_turn_and_wrong_phase() {
+    let mut game = placed(2, &[(0, 0), (6, 6), (6, 0), (0, 6)]);
+    assert_eq!(
+        game.apply(Player(0), turn(0, p(0, 0), Some(Dir::East))),
+        Err(Rejection::NotYourTurn)
+    );
+    assert_eq!(
+        game.apply(Player(1), Action::Place(p(3, 3))),
+        Err(Rejection::WrongPhase)
+    );
+    assert_eq!(
+        game.apply(Player(1), turn(5, p(3, 3), None)),
+        Err(Rejection::NoSuchPiece)
+    );
+}
+
+#[test]
+fn legal_actions_are_all_accepted() {
+    let game = placed(2, &[(0, 0), (6, 6), (6, 0), (0, 6)]);
+    let actions = game.legal_actions(Player(1));
+    assert!(!actions.is_empty());
+    assert!(game.legal_actions(Player(0)).is_empty());
+    for action in actions {
+        let mut copy = game.clone();
+        copy.apply(Player(1), action.clone())
+            .unwrap_or_else(|e| panic!("{action:?}: {e:?}"));
+    }
+}
