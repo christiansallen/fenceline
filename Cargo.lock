@@ -836,8 +836,11 @@ dependencies = [
 name = "fenceline-net"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "fenceline-core",
+ "postcard",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

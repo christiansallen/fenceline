@@ -13,3 +13,8 @@ workspace = true
 [dependencies]
 fenceline-core.workspace = true
 serde.workspace = true
+postcard = { version = "1.2", default-features = false, features = ["alloc"] }
+blake3 = { version = "1.8", default-features = false }
+
+[dev-dependencies]
+serde_json = "1"
