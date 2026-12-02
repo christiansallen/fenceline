@@ -10,6 +10,37 @@ for peer-to-peer networking, hosted statically on GitHub Pages. The room design 
 
 Design: `docs/superpowers/specs/2026-12-02-fenceline-design.md`.
 
+## How to play
+
+- Each player has 2 pieces. Players place them one at a time, in snake order (1-2-3-3-2-1).
+- On your turn, move one piece 0, 1 or 2 steps (a 2-step move may turn once). Walls, pieces
+  and the border block movement. Then build a wall on one side of the square it ended on.
+  You must build one while you have walls left and that square has an open side.
+- Walls: 16 each with 2 players, 12 with 3, 10 with 4.
+- The game ends when no closed region holds more than one player's pieces, or when nobody
+  who shares a region has walls left.
+- You score every square of each region that holds only your pieces. A shared region scores
+  for nobody. Most squares wins. A tie goes to whoever has the largest single region, then
+  the win is shared.
+
+## Playing together
+
+1. One player picks **New table**, chooses 2-4 seats and shares the 6-character code.
+2. Everyone else types the code under **Join a table**. The host can fill empty seats with
+   computer players and starts when every seat is taken.
+3. The host's browser runs the game. Others reconnect by themselves after a drop. If the
+   host closes the tab, the game pauses. Opening the page again offers **Resume table**,
+   and the same code still works. While a player is away, the host can let the computer
+   play their seat.
+
+How rooms work: the host announces its iroh address on n0's public pkarr relay, under a key
+derived from the room code. Guests derive the same key, find the host and connect over
+iroh, relayed through n0's public relays and encrypted end to end.
+
+Limits: a 6-character code is a weak secret, so anyone who learns it can take an open seat.
+The game depends on n0's free public relays. Only the host's browser can resume a table.
+Nobody can join a game in progress, except to reclaim their own seat.
+
 ## Layout
 
 | Path | What it is |
@@ -30,6 +61,12 @@ mise run rust      # fmt --check, clippy -D warnings, tests
 mise run web       # package the web app into dist/Fenceline
 mise run serve     # package and serve at http://127.0.0.1:4173/fenceline/
 ```
+
+CI (`.github/workflows/deploy.yml`) runs `mise run rust` and `mise run web` on every push and
+pull request. Pushes to `main` deploy `dist/Fenceline` to GitHub Pages. In the repo's
+settings, set Pages to use GitHub Actions as its source. The site is served under
+`/fenceline/`, so the repository must be named `fenceline`; otherwise change `web.base` in
+`app/nsh.json`.
 
 nsh is pinned to 0.7.2: 0.8.0's web packaging fails on apps that use wasm-bindgen
 (longbridge/nsh#3971, fixed on main after the release). Move to the next release that

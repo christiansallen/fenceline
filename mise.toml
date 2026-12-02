@@ -1,6 +1,12 @@
 [tools]
-"github:longbridge/nsh" = "0.7.2"
 "cargo:wasm-bindgen-cli" = "0.2.130"
+
+# The release also ships nsh-gpui-* and nsh-tui-* builds for Linux; CI needs the plain CLI.
+[tools."github:longbridge/nsh"]
+version = "0.7.2"
+
+[tools."github:longbridge/nsh".platforms]
+linux-x64 = { asset_pattern = "nsh-linux-x86_64.tar.gz" }
 
 [tasks.fmt]
 description = "Check Rust formatting"
