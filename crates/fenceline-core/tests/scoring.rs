@@ -112,3 +112,16 @@ fn tie_broken_by_largest_region() {
     assert_eq!(outcome.largest, vec![7, 14]);
     assert_eq!(outcome.winners, vec![Player(1)]);
 }
+
+#[test]
+fn game_ends_when_shared_regions_are_frozen() {
+    let game = placed(3, &[(0, 0), (1, 0), (0, 6), (6, 6), (2, 0), (3, 0)]);
+    let mut game = wall_column(game, 4, None)
+        .with_walls_left(Player(0), 0)
+        .with_walls_left(Player(1), 0);
+    game.apply(Player(1), turn(0, p(1, 1), None)).unwrap();
+    let outcome = game.outcome().expect("nothing can change any more");
+    assert_eq!(outcome.reason, EndReason::OutOfWalls);
+    assert_eq!(outcome.scores, vec![0, 0, 14]);
+    assert_eq!(outcome.winners, vec![Player(2)]);
+}

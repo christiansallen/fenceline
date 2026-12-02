@@ -75,7 +75,7 @@ pub enum Event {
 pub enum EndReason {
     /// Every region holds pieces of at most one player.
     Separated,
-    /// Nobody has walls left, so the regions can no longer change.
+    /// Nobody who shares a region has walls left, so no score can change.
     OutOfWalls,
 }
 
@@ -253,15 +253,32 @@ impl Game {
         self
     }
 
-    /// The wall choices a turn ending on `to` allows: one per open side, or only `None`
-    /// when the player has no walls left or `to` has no open side.
+    /// The wall choices a turn ending on `to` allows: one per open side; only `None` when
+    /// the player has no walls left; and nothing at all for a walled-in square while the
+    /// player could place a wall elsewhere, so a boxed piece cannot be used to pass.
     fn wall_options(&self, player: Player, to: Pos) -> Vec<Option<Dir>> {
-        let sides = self.walls.open_sides(to);
-        if self.walls_left(player) == 0 || sides.is_empty() {
-            vec![None]
-        } else {
-            sides.into_iter().map(Some).collect()
+        if self.walls_left(player) == 0 {
+            return vec![None];
         }
+        let sides = self.walls.open_sides(to);
+        if sides.is_empty() {
+            return if self.can_wall(player) {
+                Vec::new()
+            } else {
+                vec![None]
+            };
+        }
+        sides.into_iter().map(Some).collect()
+    }
+
+    /// True when `player` has walls and a piece that is not walled in on all four sides
+    /// (every square such a piece can end on has an open side).
+    fn can_wall(&self, player: Player) -> bool {
+        self.walls_left(player) > 0
+            && self
+                .pieces(player)
+                .iter()
+                .any(|&pos| !self.walls.open_sides(pos).is_empty())
     }
 
     /// The player who makes placement number `n`: seats in order, then back again.
@@ -351,10 +368,13 @@ impl Game {
 
     /// The outcome when the game has just ended.
     fn finished(&self) -> Option<Outcome> {
-        let separated = self.regions().iter().all(|r| r.owners.len() <= 1);
-        let reason = if separated {
+        // Only a player with a piece inside a region can wall it, so once nobody sharing a
+        // region has walls left, no score can change.
+        let regions = self.regions();
+        let mut shared = regions.iter().filter(|r| r.owners.len() > 1).peekable();
+        let reason = if shared.peek().is_none() {
             EndReason::Separated
-        } else if self.walls_left.iter().all(|&w| w == 0) {
+        } else if shared.all(|r| r.owners.iter().all(|&o| self.walls_left(o) == 0)) {
             EndReason::OutOfWalls
         } else {
             return None;

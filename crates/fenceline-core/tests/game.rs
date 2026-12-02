@@ -160,3 +160,31 @@ fn legal_actions_are_all_accepted() {
             .unwrap_or_else(|e| panic!("{action:?}: {e:?}"));
     }
 }
+
+#[test]
+fn cannot_stall_with_a_boxed_piece() {
+    let mut game = placed(2, &[(0, 0), (6, 6), (6, 0), (0, 6)])
+        .with_wall(p(6, 0), Dir::North)
+        .with_wall(p(6, 0), Dir::East);
+    assert_eq!(
+        game.apply(Player(1), turn(1, p(6, 0), None)),
+        Err(Rejection::WallRequired)
+    );
+    assert!(
+        game.legal_actions(Player(1))
+            .iter()
+            .all(|a| matches!(a, Action::Turn { wall: Some(_), .. }))
+    );
+}
+
+#[test]
+fn boxed_pieces_only_may_pass_without_a_wall() {
+    let mut game = placed(2, &[(0, 0), (6, 6), (6, 0), (0, 6)])
+        .with_wall(p(6, 0), Dir::North)
+        .with_wall(p(6, 0), Dir::East)
+        .with_wall(p(6, 6), Dir::North)
+        .with_wall(p(6, 6), Dir::West);
+    assert_eq!(game.legal_actions(Player(1)).len(), 2);
+    game.apply(Player(1), turn(0, p(6, 6), None)).unwrap();
+    assert_eq!(game.walls_left(Player(1)), 16);
+}

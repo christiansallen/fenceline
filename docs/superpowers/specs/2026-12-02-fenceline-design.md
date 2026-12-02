@@ -40,13 +40,15 @@ show's or publisher's game, and must not use their name, art or branding.
 - **Turn:** one action: move one of your pieces 0, 1 or 2 steps orthogonally (a 2-step move
   may turn once), then place a wall. Walls, pieces and the border block movement.
 - **Walls are required:** if you have walls left and the square your piece ends on has an
-  open edge, you must place a wall on one of its open edges. If that square has no open
-  edge, or you have no walls left, the turn is the move alone. A 0-step move is always
-  legal, so nobody ever has to pass.
+  open edge, you must place a wall on one of its open edges. A piece walled in on all four
+  sides can only stay put, and moving it without a wall is allowed only when every one of
+  your pieces is walled in or you have no walls left; otherwise you could pass forever.
+  A 0-step move is always legal, so nobody ever has to pass.
 - **Wall supply:** 16 walls each with 2 players, 12 with 3, 10 with 4.
 - **End:** the game ends as soon as either (a) every closed region holds pieces of at most
-  one player, or (b) no player has walls left. Moving never changes regions, so (b)
-  guarantees every game ends; the supplies cap its length.
+  one player, or (b) no player who shares a region has walls left. Only a player with a
+  piece in a region can wall it, so after (b) no score can change; together with required
+  walls this guarantees every game ends.
 - **Score:** a player scores every square in each region that holds only their pieces. A
   region holding more than one player's pieces scores for nobody, which is the reason to
   wall yourself apart before the walls run out. Most squares wins; a tie goes to the larger

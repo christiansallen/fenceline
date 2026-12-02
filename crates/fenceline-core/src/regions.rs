@@ -24,7 +24,15 @@ impl Region {
 
 /// Flood-fills the board into regions; `pieces[i]` are player i's pieces.
 pub fn regions(walls: &Walls, pieces: &[Vec<Pos>]) -> Vec<Region> {
-    let mut seen = [false; (SIZE as usize) * (SIZE as usize)];
+    const CELLS: usize = (SIZE as usize) * (SIZE as usize);
+    let mut seen = [false; CELLS];
+    // Bit i set on a square where player i has a piece.
+    let mut occupants = [0_u8; CELLS];
+    for (player, mine) in pieces.iter().enumerate() {
+        for pos in mine {
+            occupants[pos.index()] |= 1 << player;
+        }
+    }
     let mut out = Vec::new();
     for start in Pos::all() {
         if seen[start.index()] {
@@ -44,11 +52,12 @@ pub fn regions(walls: &Walls, pieces: &[Vec<Pos>]) -> Vec<Region> {
                 }
             }
         }
-        let owners = pieces
+        let present = squares
             .iter()
-            .enumerate()
-            .filter(|(_, mine)| mine.iter().any(|p| squares.contains(p)))
-            .map(|(i, _)| Player(u8::try_from(i).unwrap_or(u8::MAX)))
+            .fold(0_u8, |bits, pos| bits | occupants[pos.index()]);
+        let owners = (0..pieces.len())
+            .filter(|i| present & (1 << i) != 0)
+            .map(|i| Player(u8::try_from(i).unwrap_or(u8::MAX)))
             .collect();
         out.push(Region { squares, owners });
     }
