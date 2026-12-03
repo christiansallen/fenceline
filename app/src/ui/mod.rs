@@ -1,4 +1,5 @@
 mod board;
+mod field;
 mod home;
 mod lobby;
 mod model;
@@ -30,10 +31,21 @@ pub fn root(controller: Controller) -> impl IntoElement {
             Some(Stage::Playing { .. }) => Screen::Board,
         })
     });
+    // The display face ships inside the app; text set in it falls back to the system face
+    // for the moment before it loads.
+    let font = register_font(style::DISPLAY_FONT);
+    spawn(async move {
+        let _ = font.await;
+    });
     view()
         .flex_1()
+        .relative()
         .bg(backdrop)
         .text_color(ink)
+        .child(when(
+            move || screen.get() != Screen::Board,
+            field::living_field,
+        ))
         .child(dynamic(move || match screen.get() {
             Screen::Home => home::screen(controller).into_element(),
             Screen::Waiting => waiting(controller).into_element(),

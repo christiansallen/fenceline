@@ -8,11 +8,17 @@ use fenceline_net::{Occupant, SeatInfo, Snapshot, Stage};
 /// Space around the board.
 pub const PAD: f32 = 12.0;
 /// Width of the scores panel beside the board in landscape.
-pub const SIDE_PANEL: f32 = 220.0;
+pub const SIDE_PANEL: f32 = 260.0;
 /// Height of the status line and its gap above the board.
 pub const STATUS_LINE: f32 = 40.0;
 /// Height of everything above and below the board in portrait: top bar, status, scores.
 pub const PORTRAIT_CHROME: f32 = 230.0;
+/// From this width the home screen sets its title and its actions side by side.
+pub const WIDE: f32 = 820.0;
+/// The home screen's content never grows wider than this.
+pub const HOME_MAX: f32 = 1000.0;
+/// Roughly how tall the title, fence and line under them stand on a narrow screen.
+pub const HERO_HEIGHT: f32 = 240.0;
 /// The board never grows past this, even on big screens.
 pub const MAX_SIDE: f32 = 620.0;
 
@@ -239,6 +245,17 @@ pub fn ripple_delay(origin: Option<Pos>, pos: Pos) -> f32 {
 /// counted out, but straight down, since only a new game lowers a score.
 pub fn count_toward(now: u32, goal: u32) -> u32 {
     if now < goal { now + 1 } else { goal }
+}
+
+/// What the room-code boxes keep of what was typed or pasted: letters and digits, in
+/// capitals, at most six.
+pub fn clean_code(typed: &str) -> String {
+    typed
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_uppercase())
+        .take(6)
+        .collect()
 }
 
 #[cfg(test)]
@@ -524,5 +541,12 @@ mod tests {
             status_line(&snap, breaking),
             "Breaking through! Now build a wall"
         );
+    }
+
+    #[test]
+    fn typed_codes_keep_six_capital_letters_and_digits() {
+        assert_eq!(clean_code("ab c-2d"), "ABC2D");
+        assert_eq!(clean_code("abc2345678"), "ABC234");
+        assert_eq!(clean_code("é!"), "");
     }
 }

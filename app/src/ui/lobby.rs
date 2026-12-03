@@ -1,9 +1,16 @@
+//! The lobby: the table code to share, and the seats filling up as players arrive.
+
+use std::time::Duration;
+
 use fenceline_net::{Occupant, SeatInfo, Snapshot};
 use nsh_core::prelude::*;
 
 use super::model::initials;
 use super::notice;
-use super::style::{button, danger, ink, muted, page, panel, panel_border, seat_color};
+use super::style::{
+    DISPLAY, bone, bone_ink, button, danger, groove, ink, muted, page, panel_border, part,
+    seat_color, sheet, square, tile_depth,
+};
 use crate::session::{Command, Controller, Intent, Role};
 
 pub fn screen(controller: Controller, snapshot: Memo<Option<Snapshot>>) -> impl IntoElement {
@@ -11,12 +18,12 @@ pub fn screen(controller: Controller, snapshot: Memo<Option<Snapshot>>) -> impl 
     let roster = computed(move || {
         snapshot.with(|s| s.as_ref().map(|s| s.roster.clone()).unwrap_or_default())
     });
-    let open_seats = move || {
+    let open_seats = computed(move || {
         snapshot.with(|s| {
             s.as_ref()
                 .map_or(0, |s| s.capacity.saturating_sub(s.roster.len()))
         })
-    };
+    });
     let code = move || {
         controller
             .code
@@ -25,47 +32,55 @@ pub fn screen(controller: Controller, snapshot: Memo<Option<Snapshot>>) -> impl 
             .unwrap_or_default()
     };
 
+    let actions = when(is_host, move || {
+        view()
+            .gap_2()
+            .child(button(
+                "Add a computer player",
+                false,
+                move || open_seats.get() > 0,
+                move || controller.command(Command::AddAi),
+            ))
+            .child(button(
+                "Start game",
+                true,
+                move || open_seats.get() == 0,
+                move || controller.command(Command::Start),
+            ))
+    })
+    .otherwise(|| {
+        text("The host starts the game once every seat is taken.")
+            .text_sm()
+            .text_color(muted)
+    });
     page(
         view()
+            .gap_4()
+            .pt_6()
             .child(notice(controller))
-            .child(code_card(code))
-            .child(view().gap_2().child(each(
-                move || roster.get(),
-                |s: &SeatInfo| s.seat,
-                move |seat, _| member(controller, seat, is_host),
-            )))
             .child(
-                text(move || match open_seats() {
-                    0 => "Every seat is taken.".to_owned(),
-                    1 => "Waiting for 1 more player...".to_owned(),
-                    n => format!("Waiting for {n} more players..."),
-                })
-                .text_sm()
-                .text_color(muted),
-            )
-            .child(
-                when(is_host, move || {
-                    view()
-                        .flex_row()
-                        .gap_2()
-                        .child(button(
-                            "+ Add computer player",
-                            false,
-                            move || open_seats() > 0,
-                            move || controller.command(Command::AddAi),
-                        ))
-                        .child(button(
-                            "Start game",
-                            true,
-                            move || open_seats() == 0,
-                            move || controller.command(Command::Start),
-                        ))
-                })
-                .otherwise(|| {
-                    text("The host will start the game.")
-                        .text_sm()
-                        .text_color(muted)
-                }),
+                sheet()
+                    .child(part("Table code", code_card(code)))
+                    .child(groove())
+                    .child(part(
+                        "Seats",
+                        view()
+                            .gap_2()
+                            .child(each(
+                                move || roster.get(),
+                                |s: &SeatInfo| s.seat,
+                                move |seat, _| member(controller, seat, is_host),
+                            ))
+                            .child(dynamic(move || {
+                                let open = open_seats.get();
+                                view()
+                                    .gap_2()
+                                    .children((0..open).map(|_| open_seat().into_element()))
+                                    .into_element()
+                            })),
+                    ))
+                    .child(groove())
+                    .child(view().p_4().gap_2().child(actions)),
             )
             .child(button(
                 "Leave table",
@@ -78,27 +93,38 @@ pub fn screen(controller: Controller, snapshot: Memo<Option<Snapshot>>) -> impl 
     )
 }
 
+/// The code in six tiles, as it is typed on the home screen, and a button to copy it.
 fn code_card(code: impl Fn() -> String + Copy + 'static) -> impl IntoElement {
+    let cell = move |i: usize| {
+        view()
+            .flex_1()
+            .h(px(60.0))
+            .rounded(px(10.0))
+            .items_center()
+            .justify_center()
+            .bg(square)
+            .shadow(tile_depth())
+            .child(
+                text(move || code().chars().nth(i).map(String::from).unwrap_or_default())
+                    .font_family(DISPLAY)
+                    .text_size(px(36.0))
+                    .text_color(bone),
+            )
+            .into_element()
+    };
     view()
-        .items_center()
-        .gap_1()
-        .p_3()
-        .rounded_xl()
-        .bg(panel)
-        .border_1()
-        .border_color(panel_border)
-        .child(text("Table code").text_xs().uppercase().text_color(muted))
+        .gap_3()
         .child(
-            text(code)
+            view()
                 .test_id("table-code")
-                .text_size(px(40.0))
-                .font_weight(FontWeight::BLACK)
-                .font_family("monospace")
-                .text_color(ink),
+                .label(code)
+                .flex_row()
+                .gap_2()
+                .children((0..6).map(cell).collect::<Vec<_>>()),
         )
         .child(
-            text("Share it: other players type it on their home screen.")
-                .text_xs()
+            text("Other players type this on their home screen to join.")
+                .text_sm()
                 .text_color(muted),
         )
         .child(button(
@@ -114,38 +140,69 @@ fn code_card(code: impl Fn() -> String + Copy + 'static) -> impl IntoElement {
         ))
 }
 
+/// A seat still empty: a dashed slot where the next player will appear.
+fn open_seat() -> impl IntoElement {
+    view()
+        .flex_row()
+        .items_center()
+        .h(px(48.0))
+        .px_3()
+        .rounded(px(12.0))
+        .border_2()
+        .border_dashed()
+        .border_color(panel_border)
+        .child(text("Open seat").text_sm().text_color(muted))
+}
+
+/// A taken seat. It drops into place when the player arrives.
 fn member(
     controller: Controller,
     seat: ReadSignal<SeatInfo>,
     is_host: impl Fn() -> bool + Copy + 'static,
 ) -> impl IntoElement {
     let removable = move || is_host() && seat.with(|s| s.occupant != Occupant::Host);
+    let arrived = signal(reduce_motion());
+    if !arrived.get_untracked() {
+        spawn(async move {
+            timer(Duration::from_millis(30)).await;
+            arrived.set(true);
+        });
+    }
+    let color = move || seat_color(seat.with(|s| s.seat));
     view()
         .flex_row()
         .items_center()
-        .gap_2()
-        .p_2()
-        .rounded_lg()
-        .bg(panel)
-        .border_1()
-        .border_color(panel_border)
+        .gap_3()
+        .h(px(48.0))
+        .px_3()
+        .rounded(px(12.0))
+        .bg(square)
+        .shadow(tile_depth())
+        .border_2()
+        .border_color(move || color().opacity(0.5))
+        .opacity(move || if arrived.get() { 1.0_f32 } else { 0.0_f32 })
+        .scale(move || if arrived.get() { 1.0_f32 } else { 0.94_f32 })
+        .transition_all()
+        .duration(320.0)
+        .ease_bezier(0.34, 1.56, 0.64, 1.0)
         .child(
             view()
                 .size_8()
                 .rounded_full()
                 .items_center()
                 .justify_center()
-                .bg(move || seat_color(seat.with(|s| s.seat)))
+                .bg(color)
                 .child(
                     text(move || seat.with(|s| initials(&s.name)))
                         .text_xs()
                         .font_weight(FontWeight::BLACK)
-                        .text_color(super::style::accent_ink),
+                        .text_color(bone_ink),
                 ),
         )
         .child(
             text(move || seat.with(|s| s.name.clone()))
                 .flex_1()
+                .min_w_0()
                 .font_weight(FontWeight::BOLD)
                 .text_color(ink)
                 .truncate(),
