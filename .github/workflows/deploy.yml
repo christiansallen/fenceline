@@ -41,7 +41,7 @@ jobs:
           shared-key: web
           workspaces: |
             . -> target
-            app -> app/target
+            app -> target
       # ring and blake3 compile C for wasm32; Ubuntu's clang targets it, llvm brings llvm-ar.
       - run: sudo apt-get update && sudo apt-get install -y clang llvm
       - name: Package the web app
