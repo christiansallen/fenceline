@@ -39,7 +39,7 @@ show's or publisher's game, and must not use their name, art or branding.
   empty squares in snake order (1-2-3-3-2-1 for three players).
 - **Piece shapes:** a player's first piece is a circle, which steps one square in any of
   eight directions; a diagonal step needs at least one of the two routes around the corner
-  free of walls (a piece on the corner square does not block it). The second piece is a
+  clear: no wall on either side of the corner square and no piece on it. The second piece is a
   square, which moves one or two squares in a straight orthogonal line and cannot jump a
   piece or a wall.
 - **Turn:** one action: move one of your pieces, then place a wall. Walls, pieces and the border block movement. Only a

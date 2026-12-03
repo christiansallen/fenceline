@@ -14,7 +14,7 @@ Design: `docs/superpowers/specs/2026-12-02-fenceline-design.md`.
 
 - Each player has 2 pieces. Players place them one at a time, in snake order (1-2-3-3-2-1).
 - Your first piece is a **circle**: it steps one square in any of eight directions. A
-  diagonal step needs one open way around the corner. Your second piece is a **square**:
+  diagonal step needs one way around the corner clear of walls and pieces. Your second piece is a **square**:
   it moves one or two squares in a straight line, up, down, left or right.
 - On your turn, move one piece. Walls, pieces and the border block movement. Then build a
   wall on one side of the square it ended on. You must build one while you have walls left

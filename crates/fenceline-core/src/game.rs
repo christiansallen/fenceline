@@ -287,8 +287,9 @@ impl Game {
     }
 
     /// Empty squares `piece` can step to from `start`. Walls, pieces and the border block.
-    /// A diagonal needs one of the two routes around its corner open to walls, so a circle
-    /// never leaves its region; a piece standing on the corner does not stop it.
+    /// A diagonal needs one of the two routes around its corner clear: no wall on either
+    /// side of the corner square and no piece on it. So a circle never leaves its region,
+    /// and one with every side blocked cannot slip out between two blocks.
     fn reach(&self, start: Pos, piece: u8) -> Vec<Pos> {
         let open = |from: Pos, dir: Dir| self.walls.is_open(from, dir);
         let empty = |pos: Pos| self.piece_at(pos).is_none();
@@ -315,7 +316,10 @@ impl Game {
                     continue;
                 };
                 let via = |first: Dir, second: Dir| {
-                    open(start, first) && start.step(first).is_some_and(|mid| open(mid, second))
+                    open(start, first)
+                        && start
+                            .step(first)
+                            .is_some_and(|mid| empty(mid) && open(mid, second))
                 };
                 if empty(to) && (via(a, b) || via(b, a)) {
                     reach.push(to);

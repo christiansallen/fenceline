@@ -109,9 +109,17 @@ fn circle_diagonal_needs_one_open_route_around_the_corner() {
 }
 
 #[test]
-fn circle_slips_diagonally_past_a_piece_on_the_corner() {
+fn circle_goes_round_a_piece_on_one_corner_by_the_other() {
     let game = placed(2, &[(5, 6), (6, 6), (6, 0), (0, 6)]);
     assert!(game.destinations(Player(1), 0).contains(&p(5, 5)));
+}
+
+#[test]
+fn circle_hemmed_in_by_walls_and_a_piece_cannot_slip_out_diagonally() {
+    // The circle at (6, 6) has the border on two sides, a wall on its west side and a piece
+    // on its north side: every way out is blocked, so the open diagonal is out of reach.
+    let game = placed(2, &[(5, 6), (6, 6), (6, 0), (0, 6)]).with_wall(p(6, 6), Dir::West);
+    assert!(game.destinations(Player(1), 0).is_empty());
 }
 
 #[test]
