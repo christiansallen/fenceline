@@ -7,14 +7,20 @@ use fenceline_net::{Occupant, SeatInfo, Snapshot, Stage};
 
 /// Space around the board.
 pub const PAD: f32 = 12.0;
-/// Width of the scores panel beside the board in landscape.
-pub const SIDE_PANEL: f32 = 260.0;
+/// Height of the players' bar above the board, with room for a line under a name.
+pub const TOP_BAR: f32 = 76.0;
 /// Height of the status line and its gap above the board.
 pub const STATUS_LINE: f32 = 40.0;
-/// Height of everything above and below the board in portrait: top bar, status, scores.
-pub const PORTRAIT_CHROME: f32 = 230.0;
+/// Height of the buttons under the board when they do not fit in the top bar.
+pub const ACTIONS_ROW: f32 = 52.0;
+/// From this width the table's buttons share the top bar with the players.
+pub const WIDE_TABLE: f32 = 640.0;
+/// The players' bar never grows wider than this, nor narrower than the board.
+pub const TABLE_MAX: f32 = 900.0;
 /// From this width the home screen sets its title and its actions side by side.
 pub const WIDE: f32 = 820.0;
+/// How wide the panel of actions is beside the title or the code on a wide screen.
+pub const ACTIONS_WIDTH: f32 = 400.0;
 /// The home screen's content never grows wider than this.
 pub const HOME_MAX: f32 = 1000.0;
 /// Roughly how tall the title, fence and line under them stand on a narrow screen.
@@ -27,8 +33,8 @@ pub struct Metrics {
     pub cell: f32,
     /// Width of a wall slot between squares (and around the edge).
     pub gap: f32,
-    /// Board left, scores right; otherwise scores below.
-    pub landscape: bool,
+    /// The table's buttons sit in the top bar beside the players; otherwise under the board.
+    pub wide: bool,
 }
 
 impl Metrics {
@@ -37,22 +43,27 @@ impl Metrics {
     }
 }
 
+/// Height of everything on the table screen but the board: the players' bar, the status
+/// line, the buttons when they sit under the board, and the space between.
+pub fn table_chrome(wide: bool) -> f32 {
+    let actions = if wide { 0.0 } else { ACTIONS_ROW };
+    TOP_BAR + STATUS_LINE + actions + 4.0 * PAD
+}
+
 /// Sizes the board so it and the rest of the table fit the window without scrolling.
 pub fn board_metrics(width: f32, height: f32) -> Metrics {
-    let landscape = width > height * 1.15;
-    let avail = if landscape {
-        (height - STATUS_LINE - 2.0 * PAD).min(width - SIDE_PANEL - 3.0 * PAD)
-    } else {
-        (width - 2.0 * PAD).min(height - PORTRAIT_CHROME)
-    };
+    let wide = width >= WIDE_TABLE;
+    let avail = (width - 2.0 * PAD).min(height - table_chrome(wide));
     let side = avail.clamp(120.0, MAX_SIDE);
     let gap = (side * 0.03).clamp(3.0, 8.0).floor();
     let cell = ((side - f32::from(SIZE + 1) * gap) / f32::from(SIZE)).floor();
-    Metrics {
-        cell,
-        gap,
-        landscape,
-    }
+    Metrics { cell, gap, wide }
+}
+
+/// Width of the players' bar: as wide as the window allows up to `TABLE_MAX`, never
+/// narrower than the board under it.
+pub fn table_width(width: f32, m: Metrics) -> f32 {
+    (width - 2.0 * PAD).min(TABLE_MAX).max(m.side())
 }
 
 /// Top-left corner of a square within the board, past the frame and the wall slots.
@@ -304,26 +315,40 @@ mod tests {
     }
 
     #[test]
-    fn board_fits_phones_and_desktops() {
+    fn board_fits_under_the_players_on_phones_and_desktops() {
         for (w, h) in [
             (360.0, 640.0),
             (640.0, 360.0),
             (1440.0, 900.0),
             (320.0, 568.0),
             (844.0, 390.0),
+            (390.0, 844.0),
         ] {
             let m = board_metrics(w, h);
             let side = m.side();
             assert!(m.cell > 10.0 && m.gap >= 3.0, "{w}x{h}: {m:?}");
-            if m.landscape {
-                assert!(side + STATUS_LINE + PAD * 2.0 <= h, "{w}x{h}: {side}");
-                assert!(side + SIDE_PANEL + PAD * 3.0 <= w, "{w}x{h}: {side}");
-            } else {
-                assert!(side + PAD * 2.0 <= w, "{w}x{h}: {side}");
-                assert!(side + PORTRAIT_CHROME <= h, "{w}x{h}: {side}");
-            }
+            assert!(side + PAD * 2.0 <= w, "{w}x{h}: {side}");
+            assert!(side + table_chrome(m.wide) <= h, "{w}x{h}: {side}");
         }
         assert!(board_metrics(1440.0, 900.0).side() <= MAX_SIDE);
+    }
+
+    #[test]
+    fn wide_tables_keep_their_buttons_in_the_top_bar() {
+        assert!(board_metrics(1440.0, 900.0).wide);
+        assert!(board_metrics(844.0, 390.0).wide);
+        assert!(!board_metrics(390.0, 844.0).wide);
+        assert!(table_chrome(false) > table_chrome(true));
+    }
+
+    #[test]
+    fn the_table_is_never_narrower_than_its_board() {
+        for (w, h) in [(390.0, 844.0), (1440.0, 900.0), (844.0, 390.0)] {
+            let m = board_metrics(w, h);
+            assert!(table_width(w, m) >= m.side(), "{w}x{h}");
+            assert!(table_width(w, m) <= TABLE_MAX.max(m.side()));
+            assert!(table_width(w, m) <= w - PAD * 2.0);
+        }
     }
 
     #[test]
@@ -448,7 +473,7 @@ mod tests {
         let m = Metrics {
             cell: 40.0,
             gap: 6.0,
-            landscape: false,
+            wide: false,
         };
         let p = |r, c| Pos::new(r, c).unwrap();
         assert_eq!(square_origin(m, p(0, 0)), (6.0, 6.0));

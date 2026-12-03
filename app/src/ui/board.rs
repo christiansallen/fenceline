@@ -13,13 +13,13 @@ use fenceline_net::{Occupant, SeatInfo, Snapshot, Stage};
 use nsh_core::prelude::*;
 
 use super::model::{
-    Metrics, Selection, Tap, board_metrics, count_toward, ripple_delay, short_name, square_origin,
-    status_line, tap,
+    Metrics, PAD, Selection, TOP_BAR, Tap, board_metrics, count_toward, ripple_delay, short_name,
+    square_origin, status_line, table_width, tap,
 };
 use super::notice;
 use super::style::{
-    backdrop, board_lit, board_shade, button, danger, frame, ink, muted, panel, panel_border,
-    piece_shadow, seat_color, seat_light, square, tile_depth, wall, wall_glow,
+    DISPLAY, backdrop, board_lit, board_shade, bone, button, danger, frame, ink, muted, panel,
+    panel_border, piece_shadow, seat_color, seat_light, square, tile_depth, wall, wall_glow,
 };
 use crate::session::{Command, Controller, Intent, Role};
 
@@ -185,25 +185,36 @@ pub fn screen(controller: Controller, snapshot: Memo<Option<Snapshot>>) -> impl 
             board_metrics(size.width.0, size.height.0)
         }),
     };
-    let landscape = move || board.metrics.get().landscape;
+    let wide = move || board.metrics.get().wide;
+    let width = move || px(table_width(window().width.0, board.metrics.get()));
     view()
         .flex_1()
-        .bg_linear_to_b()
-        .gradient_from(backdrop)
-        .gradient_to(board_shade)
+        .relative()
         .items_center()
-        .justify_center()
-        .p_3()
-        .gap_3()
-        .style_when(landscape, |s| s.flex_row())
+        .p(px(PAD))
+        .gap(px(PAD))
+        .child(top_bar(board, snapshot).w(width))
         .child(
             view()
+                .flex_1()
                 .items_center()
+                .justify_center()
                 .gap_2()
                 .child(status(board, snapshot))
                 .child(grid(board)),
         )
-        .child(side_panel(board, snapshot))
+        .child(when(move || !wide(), move || table_actions(board).w(width)))
+        .child(
+            // Errors float over the board rather than pushing it out of the window.
+            view()
+                .absolute()
+                .top(px(TOP_BAR + 2.0 * PAD))
+                .left(px(0.0))
+                .right(px(0.0))
+                .items_center()
+                .pointer_events(PointerEvents::BoxNone)
+                .child(view().w(width).child(notice(controller))),
+        )
 }
 
 fn status(board: Board, snapshot: Memo<Option<Snapshot>>) -> impl IntoElement {
@@ -585,33 +596,42 @@ fn wall_picker(board: Board, pos: Pos) -> impl IntoElement {
         )
 }
 
-fn side_panel(board: Board, snapshot: Memo<Option<Snapshot>>) -> impl IntoElement {
+/// The players across the top, each with their score; on a wide window the table's
+/// buttons sit at its end.
+fn top_bar(board: Board, snapshot: Memo<Option<Snapshot>>) -> View {
     let controller = board.controller;
     let is_host = move || controller.role.get() == Some(Role::Host);
     let roster = computed(move || {
         snapshot.with(|s| s.as_ref().map(|s| s.roster.clone()).unwrap_or_default())
     });
+    view()
+        .flex_row()
+        .items_center()
+        .gap_3()
+        .child(view().flex_1().min_w_0().flex_row().gap_2().child(each(
+            move || roster.get(),
+            |s: &SeatInfo| s.seat,
+            move |seat, _| score_row(board, seat, is_host),
+        )))
+        .child(when(
+            move || board.metrics.get().wide,
+            move || table_actions(board),
+        ))
+}
+
+/// Leave, end the table, and once the game is over, start the next one.
+fn table_actions(board: Board) -> View {
+    let controller = board.controller;
+    let is_host = move || controller.role.get() == Some(Role::Host);
     let over = move || {
         board
             .game
             .with(|g| g.as_ref().is_some_and(|g| g.phase() == Phase::Over))
     };
     view()
-        .w(move || {
-            let m = board.metrics.get();
-            px(if m.landscape {
-                super::model::SIDE_PANEL
-            } else {
-                m.side()
-            })
-        })
+        .flex_row()
+        .justify_center()
         .gap_2()
-        .child(notice(controller))
-        .child(view().gap_1().child(each(
-            move || roster.get(),
-            |s: &SeatInfo| s.seat,
-            move |seat, _| score_row(board, seat, is_host),
-        )))
         .child(when(
             move || over() && is_host(),
             move || {
@@ -623,25 +643,20 @@ fn side_panel(board: Board, snapshot: Memo<Option<Snapshot>>) -> impl IntoElemen
                 )
             },
         ))
-        .child(
-            view()
-                .flex_row()
-                .gap_2()
-                .child(button(
-                    "Leave",
-                    false,
-                    || true,
-                    move || controller.send(Intent::Leave),
-                ))
-                .child(when(is_host, move || {
-                    button(
-                        "End table",
-                        false,
-                        || true,
-                        move || controller.send(Intent::End),
-                    )
-                })),
-        )
+        .child(button(
+            "Leave",
+            false,
+            || true,
+            move || controller.send(Intent::Leave),
+        ))
+        .child(when(is_host, move || {
+            button(
+                "End table",
+                false,
+                || true,
+                move || controller.send(Intent::End),
+            )
+        }))
 }
 
 fn score_row(
@@ -651,20 +666,7 @@ fn score_row(
 ) -> impl IntoElement {
     let player = move || seat.with(|s| s.seat);
     let shown = counted_score(board, player);
-    let walls_left = move || {
-        board
-            .game
-            .with(|g| g.as_ref().map_or(0, |g| g.walls_left(player())))
-    };
-    let breaker = move || {
-        board
-            .game
-            .with(|g| g.as_ref().is_some_and(|g| g.has_breaker(player())))
-    };
-    let stat = move || {
-        let spare = if breaker() { " · ⚡" } else { "" };
-        format!("{} sq · {} walls{spare}", shown.get(), walls_left())
-    };
+
     let acting = move || board.game.with(|g| g.as_ref().and_then(Game::actor)) == Some(player());
     let away = move || seat.with(|s| s.occupant == Occupant::Guest && !s.connected);
     let can_autoplay = move || is_host() && away();
@@ -676,66 +678,63 @@ fn score_row(
             _ => "",
         })
     };
-    let top = view()
+    let roomy = move || board.metrics.get().wide;
+    let name_line = view()
         .flex_row()
         .items_center()
-        .gap_2()
+        .gap_1p5()
         .child(
             view()
-                .size_3()
+                .size(px(8.0))
+                .flex_shrink_0()
                 .rounded_full()
                 .bg(move || seat_color(player())),
         )
         .child(
             text(move || seat.with(short_name))
-                .flex_1()
                 .min_w_0()
+                .flex_shrink(1.0)
+                .text_sm()
                 .font_weight(FontWeight::BOLD)
                 .text_color(ink)
                 .truncate(),
         )
-        .child(claim_badge(board, player))
-        .child(
-            text(stat)
-                .text_xs()
-                .font_family("monospace")
-                .text_color(muted),
-        );
-    let details = move || {
-        view()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .pl_5()
-            .child(
+        .child(when(
+            // A phone has room for the name; who is away still shows.
+            move || (board.metrics.get().wide || away()) && !tag().is_empty(),
+            move || {
                 text(tag)
+                    .flex_1()
+                    .min_w_0()
                     .text_xs()
-                    .text_color(move || if away() { danger() } else { muted() }),
-            )
-            .child(when(can_autoplay, move || {
-                text(move || {
-                    if seat.with(|s| s.autoplay) {
-                        "Hand back"
-                    } else {
-                        "Computer plays"
-                    }
-                })
-                .text_xs()
-                .text_color(super::style::accent)
-                .role(AccessibilityRole::Button)
-                .on_press(move || {
-                    let on = !seat.with(|s| s.autoplay);
-                    board.controller.command(Command::Autoplay(player(), on));
-                })
-            }))
-    };
+                    .text_color(move || if away() { danger() } else { muted() })
+                    .truncate()
+            },
+        ))
+        .child(when(can_autoplay, move || autoplay_toggle(board, seat)));
+    let tally = view()
+        .flex_row()
+        .items_end()
+        .gap_2()
+        .child(
+            text(move || shown.get().to_string())
+                .font_family(DISPLAY)
+                .text_size(px(28.0))
+                .line_height(px(28.0))
+                .text_color(bone),
+        )
+        .child(claim_badge(board, player))
+        .child(view().flex_1())
+        .child(walls_stat(board, player));
     view()
-        .flex_col()
+        .flex_1()
+        .min_w_0()
+        .max_w(px(220.0))
         .gap_1()
         .px_2()
-        .py_1p5()
-        .rounded_lg()
+        .style_when(roomy, |s| s.px_3())
+        .py_2()
+        .rounded(px(12.0))
         .bg(panel)
         .border_2()
         .border_color(move || {
@@ -745,8 +744,58 @@ fn score_row(
                 panel_border()
             }
         })
-        .child(top)
-        .child(when(move || !tag().is_empty(), details))
+        .translate_y(move || px(if acting() { -2.0_f32 } else { 0.0_f32 }))
+        .transition_all()
+        .duration(200.0)
+        .ease_out()
+        .child(name_line)
+        .child(tally)
+}
+
+/// Walls a player has left, and a ⚡ while their wall breaker is unused.
+fn walls_stat(board: Board, player: impl Fn() -> Player + Copy + 'static) -> impl IntoElement {
+    let walls_left = move || {
+        board
+            .game
+            .with(|g| g.as_ref().map_or(0, |g| g.walls_left(player())))
+    };
+    let breaker = move || {
+        board
+            .game
+            .with(|g| g.as_ref().is_some_and(|g| g.has_breaker(player())))
+    };
+    view()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .label(move || format!("{} walls left", walls_left()))
+        .child(view().w(px(3.0)).h(px(12.0)).rounded(px(1.5)).bg(wall))
+        .child(
+            text(move || walls_left().to_string())
+                .text_xs()
+                .font_weight(FontWeight::BOLD)
+                .text_color(muted),
+        )
+        .child(when(breaker, || text("⚡").text_xs()))
+}
+
+/// Lets the host hand an away player's seat to the computer, and take it back.
+fn autoplay_toggle(board: Board, seat: ReadSignal<SeatInfo>) -> impl IntoElement {
+    text(move || {
+        if seat.with(|s| s.autoplay) {
+            "Hand back"
+        } else {
+            "Computer plays"
+        }
+    })
+    .text_xs()
+    .text_color(super::style::accent)
+    .role(AccessibilityRole::Button)
+    .on_press(move || {
+        let on = !seat.with(|s| s.autoplay);
+        let player = seat.with(|s| s.seat);
+        board.controller.command(Command::Autoplay(player, on));
+    })
 }
 
 /// A player's score as shown: it counts up a square at a time after a claim.

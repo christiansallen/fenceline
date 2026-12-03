@@ -8,7 +8,7 @@ use fenceline_core::game::Player;
 use fenceline_core::rng::Rng;
 use nsh_core::prelude::*;
 
-use super::model::{HERO_HEIGHT, HOME_MAX, WIDE};
+use super::model::{HERO_HEIGHT, HOME_MAX, PAD, WIDE, board_metrics, table_width};
 use super::style::{fence_tile, seat_color};
 
 /// A tile's side and the gap between tiles, in points.
@@ -72,31 +72,46 @@ impl Area {
     }
 }
 
-/// The tiles behind the content, which plots leave alone so text stays easy to read: on a
-/// wide screen everything over the centred content, on a narrow one the title area.
-pub fn clear_area(width: f32, height: f32) -> Area {
-    let step = TILE + TILE_GAP;
-    let tiles = |len: f32| {
-        // Window sizes in points are small and positive.
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let n = (len / step).max(0.0) as u16;
-        n
-    };
-    let content = width.min(HOME_MAX);
+/// Whole tiles in `len` points, for window-sized lengths.
+fn tiles_in(len: f32) -> u16 {
+    // Window sizes in points are small and positive.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let n = (len / (TILE + TILE_GAP)).max(0.0) as u16;
+    n
+}
+
+/// Every row of the tile columns under a centred column of content `content` points wide.
+fn behind_column(width: f32, height: f32, content: f32) -> Area {
+    let content = width.min(content);
     let left = ((width - content) / 2.0).max(0.0);
-    let first = tiles(left);
-    let last = tiles(left + content) + 1;
-    let rows = if width >= WIDE {
-        tiles(height) + 2
-    } else {
-        tiles(HERO_HEIGHT) + 1
-    };
+    let first = tiles_in(left);
+    let last = tiles_in(left + content) + 1;
     Area {
         row: 0,
         col: first,
-        rows,
+        rows: tiles_in(height) + 2,
         cols: last - first,
     }
+}
+
+/// The tiles behind the home and lobby content, which plots leave alone so text stays easy
+/// to read: on a wide screen everything over the centred content, on a narrow one the title.
+pub fn clear_area(width: f32, height: f32) -> Area {
+    let column = behind_column(width, height, HOME_MAX);
+    if width >= WIDE {
+        column
+    } else {
+        Area {
+            rows: tiles_in(HERO_HEIGHT) + 1,
+            ..column
+        }
+    }
+}
+
+/// The tiles behind the players' bar and the board during a game.
+pub fn table_clear_area(width: f32, height: f32) -> Area {
+    let table = table_width(width, board_metrics(width, height));
+    behind_column(width, height, table + 2.0 * PAD)
 }
 
 /// How many places a plot tries before it sits this tick out.
@@ -129,7 +144,8 @@ struct Slot {
 }
 
 /// The field, sized to the window, drawn behind everything else and never taking a tap.
-pub fn living_field() -> impl IntoElement {
+/// `clear` names the tiles behind the screen's content, which plots stay out of.
+pub fn living_field(clear: fn(f32, f32) -> Area) -> impl IntoElement {
     let grid = computed(|| {
         let size = window();
         let count = |len: f32| {
@@ -150,8 +166,7 @@ pub fn living_field() -> impl IntoElement {
                 timer(TICK).await;
                 let (rows, cols) = grid.get_untracked();
                 let size = window();
-                let clear = clear_area(size.width.0, size.height.0);
-                let plot = next_plot(&mut rng, rows, cols, clear);
+                let plot = next_plot(&mut rng, rows, cols, clear(size.width.0, size.height.0));
                 slots.update(|s| {
                     s[tick % SLOTS] = Slot { plot, shown: true };
                     s[(tick + 1) % SLOTS].shown = false;
@@ -271,6 +286,17 @@ mod tests {
             }
         }
         assert!(placed > 250, "only {placed} of 300 plots found room");
+    }
+
+    #[test]
+    fn the_table_keeps_plots_off_the_players_and_the_board() {
+        let step = TILE + TILE_GAP;
+        let clear = table_clear_area(1440.0, 900.0);
+        let table = table_width(1440.0, board_metrics(1440.0, 900.0));
+        assert!(f32::from(clear.col) * step <= (1440.0 - table) / 2.0);
+        assert!(f32::from(clear.col + clear.cols) * step >= (1440.0 + table) / 2.0);
+        assert!(f32::from(clear.rows) * step >= 900.0);
+        assert!(clear.col > 0, "a wide window leaves margins for plots");
     }
 
     #[test]

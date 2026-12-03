@@ -12,7 +12,7 @@ use fenceline_net::protocol::MAX_NAME_LEN;
 use nsh_base::input;
 use nsh_core::prelude::*;
 
-use super::model::{HOME_MAX, WIDE, clean_code};
+use super::model::{ACTIONS_WIDTH, HOME_MAX, WIDE, clean_code};
 use super::notice;
 use super::style::{
     DISPLAY, board_shade, bone, button, fence_tile, groove, ink, muted, panel_border, part,
@@ -169,9 +169,6 @@ fn resume_card(controller: Controller, code: RoomCode) -> View {
             },
         ))
 }
-
-/// How wide the actions column is beside the title on a wide screen.
-const ACTIONS_WIDTH: f32 = 400.0;
 
 fn hint(words: &'static str) -> impl IntoElement {
     text(words).text_sm().text_color(muted)

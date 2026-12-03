@@ -31,6 +31,8 @@ pub fn root(controller: Controller) -> impl IntoElement {
             Some(Stage::Playing { .. }) => Screen::Board,
         })
     });
+    // The field starts over only when a game starts or ends, not between home and lobby.
+    let on_board = computed(move || screen.get() == Screen::Board);
     // The display face ships inside the app; text set in it falls back to the system face
     // for the moment before it loads.
     let font = register_font(style::DISPLAY_FONT);
@@ -42,10 +44,14 @@ pub fn root(controller: Controller) -> impl IntoElement {
         .relative()
         .bg(backdrop)
         .text_color(ink)
-        .child(when(
-            move || screen.get() != Screen::Board,
-            field::living_field,
-        ))
+        .child(dynamic(move || {
+            let clear = if on_board.get() {
+                field::table_clear_area
+            } else {
+                field::clear_area
+            };
+            field::living_field(clear).into_element()
+        }))
         .child(dynamic(move || match screen.get() {
             Screen::Home => home::screen(controller).into_element(),
             Screen::Waiting => waiting(controller).into_element(),

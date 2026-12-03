@@ -1,15 +1,16 @@
-//! The lobby: the table code to share, and the seats filling up as players arrive.
+//! The lobby: the table code to share, and the seats filling up as players arrive. On a
+//! wide screen the code stands on the left and the seats sit in a panel on the right.
 
 use std::time::Duration;
 
 use fenceline_net::{Occupant, SeatInfo, Snapshot};
 use nsh_core::prelude::*;
 
-use super::model::initials;
+use super::model::{ACTIONS_WIDTH, HOME_MAX, WIDE, initials};
 use super::notice;
 use super::style::{
-    DISPLAY, bone, bone_ink, button, danger, groove, ink, muted, page, panel_border, part,
-    seat_color, sheet, square, tile_depth,
+    DISPLAY, bone, bone_ink, button, danger, groove, ink, muted, panel_border, part, seat_color,
+    sheet, square, tile_depth,
 };
 use crate::session::{Command, Controller, Intent, Role};
 
@@ -53,52 +54,108 @@ pub fn screen(controller: Controller, snapshot: Memo<Option<Snapshot>>) -> impl 
             .text_sm()
             .text_color(muted)
     });
-    page(
+    let wide = computed(|| window().width.0 >= WIDE);
+    let seats = sheet()
+        .child(part(
+            "Seats",
+            view()
+                .gap_2()
+                .child(each(
+                    move || roster.get(),
+                    |s: &SeatInfo| s.seat,
+                    move |seat, _| member(controller, seat, is_host),
+                ))
+                .child(dynamic(move || {
+                    let open = open_seats.get();
+                    view()
+                        .gap_2()
+                        .children((0..open).map(|_| open_seat().into_element()))
+                        .into_element()
+                })),
+        ))
+        .child(groove())
+        .child(view().p_4().gap_2().child(actions));
+    let panel = view()
+        .w_full()
+        .gap_3()
+        .style_when(wide, |s| s.w(px(ACTIONS_WIDTH)).flex_shrink_0())
+        .child(notice(controller))
+        .child(seats);
+    layout(wide, share(controller, code), panel)
+}
+
+/// The code on the left and the seats on the right on a wide screen; stacked on a phone.
+fn layout(wide: Memo<bool>, share: View, panel: View) -> impl IntoElement {
+    scroll().flex_1().scrollbar(false).child(
         view()
-            .gap_4()
-            .pt_6()
-            .child(notice(controller))
+            .w_full()
+            .items_center()
+            .px_5()
+            .py_6()
+            .min_h(move || px(if wide.get() { window().height.0 } else { 0.0 }))
+            .style_when(wide, |s| s.justify_center().py_12())
             .child(
-                sheet()
-                    .child(part("Table code", code_card(code)))
-                    .child(groove())
-                    .child(part(
-                        "Seats",
-                        view()
-                            .gap_2()
-                            .child(each(
-                                move || roster.get(),
-                                |s: &SeatInfo| s.seat,
-                                move |seat, _| member(controller, seat, is_host),
-                            ))
-                            .child(dynamic(move || {
-                                let open = open_seats.get();
-                                view()
-                                    .gap_2()
-                                    .children((0..open).map(|_| open_seat().into_element()))
-                                    .into_element()
-                            })),
-                    ))
-                    .child(groove())
-                    .child(view().p_4().gap_2().child(actions)),
-            )
-            .child(button(
-                "Leave table",
-                false,
-                || true,
-                move || {
-                    controller.send(Intent::End);
-                },
-            )),
+                view()
+                    .w_full()
+                    .max_w(px(HOME_MAX))
+                    .gap_6()
+                    .style_when(wide, |s| s.flex_row().items_center().gap_12())
+                    .child(view().flex_1().child(share))
+                    .child(panel),
+            ),
     )
 }
 
-/// The code in six tiles, as it is typed on the home screen, and a button to copy it.
+/// What to tell the others: the code, how they use it, and a way to copy it or leave.
+fn share(controller: Controller, code: impl Fn() -> String + Copy + 'static) -> View {
+    view()
+        .gap_4()
+        .max_w(px(480.0))
+        .child(
+            text("Your table")
+                .font_family(DISPLAY)
+                .text_size(px(44.0))
+                .line_height(px(44.0))
+                .text_color(bone),
+        )
+        .child(code_card(code))
+        .child(
+            text("Other players type this code on their home screen to join.")
+                .text_sm()
+                .text_color(muted),
+        )
+        .child(
+            view()
+                .flex_row()
+                .gap_2()
+                .child(view().flex_1().child(button(
+                    "Copy code",
+                    false,
+                    || true,
+                    move || {
+                        let answer = set_clipboard(code());
+                        spawn(async move {
+                            let _ = answer.await;
+                        });
+                    },
+                )))
+                .child(view().flex_1().child(button(
+                    "Leave table",
+                    false,
+                    || true,
+                    move || {
+                        controller.send(Intent::End);
+                    },
+                ))),
+        )
+}
+
+/// The code in six tiles, as it is typed on the home screen.
 fn code_card(code: impl Fn() -> String + Copy + 'static) -> impl IntoElement {
     let cell = move |i: usize| {
         view()
             .flex_1()
-            .h(px(60.0))
+            .h(px(76.0))
             .rounded(px(10.0))
             .items_center()
             .justify_center()
@@ -107,37 +164,17 @@ fn code_card(code: impl Fn() -> String + Copy + 'static) -> impl IntoElement {
             .child(
                 text(move || code().chars().nth(i).map(String::from).unwrap_or_default())
                     .font_family(DISPLAY)
-                    .text_size(px(36.0))
+                    .text_size(px(48.0))
                     .text_color(bone),
             )
             .into_element()
     };
     view()
-        .gap_3()
-        .child(
-            view()
-                .test_id("table-code")
-                .label(code)
-                .flex_row()
-                .gap_2()
-                .children((0..6).map(cell).collect::<Vec<_>>()),
-        )
-        .child(
-            text("Other players type this on their home screen to join.")
-                .text_sm()
-                .text_color(muted),
-        )
-        .child(button(
-            "Copy code",
-            false,
-            || true,
-            move || {
-                let answer = set_clipboard(code());
-                spawn(async move {
-                    let _ = answer.await;
-                });
-            },
-        ))
+        .test_id("table-code")
+        .label(code)
+        .flex_row()
+        .gap_2()
+        .children((0..6).map(cell).collect::<Vec<_>>())
 }
 
 /// A seat still empty: a dashed slot where the next player will appear.

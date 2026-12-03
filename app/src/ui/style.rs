@@ -233,14 +233,3 @@ pub fn part(title: &'static str, body: impl IntoElement) -> View {
 pub fn groove() -> View {
     view().h(px(2.0)).bg(board_shade().opacity(0.7))
 }
-
-/// A narrow centred column that scrolls only if a tiny screen cannot fit it.
-pub fn page(body: View) -> impl IntoElement {
-    scroll().flex_1().scrollbar(false).child(
-        view()
-            .w_full()
-            .p_4()
-            .items_center()
-            .child(body.w_full().max_w(px(420.0)).gap_3()),
-    )
-}
