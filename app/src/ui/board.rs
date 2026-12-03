@@ -13,8 +13,8 @@ use fenceline_net::{Occupant, SeatInfo, Snapshot, Stage};
 use nsh_core::prelude::*;
 
 use super::model::{
-    Metrics, PAD, Selection, TOP_BAR, Tap, board_metrics, count_toward, edge_center, ripple_delay,
-    short_name, square_origin, status_line, table_width, tap,
+    Metrics, PAD, Selection, TOP_BAR, Tap, board_metrics, count_toward, edge_center, ran_into,
+    ripple_delay, short_name, square_origin, startled, status_line, table_width, tap,
 };
 use super::notice;
 use super::style::{
@@ -39,6 +39,8 @@ struct Board {
     metrics: Memo<Metrics>,
     /// Flips every breath; the pieces of the player whose turn it is swell and settle with it.
     breath: Signal<bool>,
+    /// The wall a piece just ran into, by edge id, counted so the same wall can be hit twice.
+    bumped: Signal<(u64, Option<u8>)>,
 }
 
 impl Board {
@@ -204,6 +206,7 @@ pub fn screen(controller: Controller, snapshot: Memo<Option<Snapshot>>) -> impl 
             board_metrics(size.width.0, size.height.0)
         }),
         breath: signal(false),
+        bumped: signal((0, None)),
     };
     if !reduce_motion() {
         spawn(async move {
@@ -406,6 +409,19 @@ fn token(board: Board, player: Player, index: u8) -> impl IntoElement {
         .delay(f32::from(index) * BREATH_MS as f32 * 0.35)
         .ease_in_out()
         .child(inner);
+    let pose = moments(board, player, index);
+    let cell = move || board.metrics.get().cell;
+    let fx = view()
+        .items_center()
+        .justify_center()
+        .translate_x(move || px(pose.get().0.dx * cell()))
+        .translate_y(move || px(pose.get().0.dy * cell()))
+        .scale_x(move || pose.get().0.sx)
+        .scale_y(move || pose.get().0.sy)
+        .transition_transform()
+        .duration(move || pose.get().1)
+        .ease_out()
+        .child(breath);
     view()
         .absolute()
         .size(move || px(board.metrics.get().cell))
@@ -416,7 +432,193 @@ fn token(board: Board, player: Player, index: u8) -> impl IntoElement {
         .transition_transform()
         .duration(move || if settled.get() { SLIDE_MS } else { 0.0 })
         .ease_in_out()
-        .child(breath)
+        .child(fx)
+}
+
+/// A piece's offset (in cells) and squash for a moment of play, over where it stands.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Pose {
+    dx: f32,
+    dy: f32,
+    sx: f32,
+    sy: f32,
+}
+
+const REST: Pose = Pose {
+    dx: 0.0,
+    dy: 0.0,
+    sx: 1.0,
+    sy: 1.0,
+};
+
+/// One pose of a moment and how long the piece takes to reach it, in milliseconds.
+type Beat = (Pose, f32);
+
+/// The moments a piece plays after a turn, as poses for its own layer:
+/// - the piece that moved squashes into the wall or edge ahead of it and bounces back off
+///   it, or, with nothing ahead, lands with a little squash;
+/// - a piece beside a wall that just went up jumps;
+/// - the pieces of a player whose turn claimed squares hop twice.
+fn moments(board: Board, player: Player, index: u8) -> Signal<Beat> {
+    let pose = signal((REST, 0.0));
+    let runs = signal(0_u64);
+    let owner = Owner::current();
+    let seen = std::cell::Cell::new(None);
+    effect(move || {
+        let turn = board.last.get();
+        let key = turn
+            .as_ref()
+            .map(|t| (t.player, t.piece, t.from, t.to, t.wall));
+        // The turn already played when the board first shows is not played again.
+        if seen.replace(Some(key)).is_none_or(|before| before == key) || reduce_motion() {
+            return;
+        }
+        let (Some(turn), Some(game)) = (turn, board.game.get_untracked()) else {
+            return;
+        };
+        let me = (player, index);
+        let mut beats = Vec::new();
+        if (turn.player, turn.piece) == me && turn.from != turn.to {
+            if let Some(dir) = ran_into(&game, turn.from, turn.to) {
+                beats = ricochet(dir);
+                let edge = Walls::edge_id(turn.to, dir);
+                owner.run(|| {
+                    spawn(async move {
+                        timer(SLIDE + Duration::from_millis(80)).await;
+                        board.bumped.update(|(n, e)| {
+                            *n += 1;
+                            *e = edge;
+                        });
+                    })
+                });
+            } else {
+                beats = landing();
+            }
+        } else if startled(&game, &turn).contains(&me) {
+            beats.push((REST, 60.0));
+            beats.extend(hop(0.14));
+        }
+        if turn.claimed.get(player.index()).is_some_and(|&n| n > 0) {
+            beats.push((REST, 420.0));
+            beats.extend(hop(0.22));
+            beats.extend(hop(0.15));
+        }
+        if beats.is_empty() {
+            return;
+        }
+        let id = runs.get_untracked() + 1;
+        runs.set(id);
+        owner.run(|| {
+            spawn(async move {
+                timer(SLIDE).await;
+                for beat in beats {
+                    if runs.get_untracked() != id {
+                        return;
+                    }
+                    pose.set(beat);
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                    timer(Duration::from_millis(beat.1 as u64)).await;
+                }
+            })
+        });
+    });
+    pose
+}
+
+/// Squash into the closed side `dir`, spring back off it, settle.
+fn ricochet(dir: Dir) -> Vec<Beat> {
+    let (ux, uy) = match dir {
+        Dir::North => (0.0, -1.0),
+        Dir::South => (0.0, 1.0),
+        Dir::West => (-1.0, 0.0),
+        Dir::East => (1.0, 0.0),
+    };
+    // Squashed along the way it was going, and bulging across it.
+    let squash = |along: f32, across: f32| {
+        if uy == 0.0 {
+            (along, across)
+        } else {
+            (across, along)
+        }
+    };
+    let (sx, sy) = squash(0.78, 1.14);
+    let (rx, ry) = squash(1.07, 0.95);
+    vec![
+        (
+            Pose {
+                dx: ux * 0.17,
+                dy: uy * 0.17,
+                sx,
+                sy,
+            },
+            90.0,
+        ),
+        (
+            Pose {
+                dx: -ux * 0.1,
+                dy: -uy * 0.1,
+                sx: rx,
+                sy: ry,
+            },
+            170.0,
+        ),
+        (
+            Pose {
+                dx: ux * 0.03,
+                dy: uy * 0.03,
+                ..REST
+            },
+            130.0,
+        ),
+        (REST, 170.0),
+    ]
+}
+
+/// A soft landing: flattened for a moment, then a little tall, then still.
+fn landing() -> Vec<Beat> {
+    vec![
+        (
+            Pose {
+                sx: 1.12,
+                sy: 0.88,
+                ..REST
+            },
+            90.0,
+        ),
+        (
+            Pose {
+                sx: 0.97,
+                sy: 1.04,
+                ..REST
+            },
+            120.0,
+        ),
+        (REST, 140.0),
+    ]
+}
+
+/// A jump `height` cells high: stretched on the way up, squashed as it lands.
+fn hop(height: f32) -> Vec<Beat> {
+    vec![
+        (
+            Pose {
+                dy: -height,
+                sx: 0.94,
+                sy: 1.08,
+                ..REST
+            },
+            150.0,
+        ),
+        (
+            Pose {
+                sx: 1.1,
+                sy: 0.9,
+                ..REST
+            },
+            120.0,
+        ),
+        (REST, 160.0),
+    ]
 }
 
 /// True for a slide's length each time the square a piece shows on changes, after it has
@@ -523,10 +725,27 @@ fn wall_view(board: Board, pos: Pos, dir: Dir) -> impl IntoElement {
             move |s| s.shadow(wall_glow(Player(seat))),
         )
     });
+    // Hit by a piece, the wall thickens for a moment and springs back.
+    let hit = signal(false);
+    let owner = Owner::current();
+    effect(move || {
+        let (n, edge) = board.bumped.get();
+        if n == 0 || edge.is_none() || edge != Walls::edge_id(pos, dir) {
+            return;
+        }
+        hit.set(true);
+        owner.run(|| {
+            spawn(async move {
+                timer(Duration::from_millis(90)).await;
+                hit.set(false);
+            })
+        });
+    });
+    let across = move || if hit.get() { 1.9_f32 } else { 1.0_f32 };
     let line = if horizontal {
-        line.scale_x(grown)
+        line.scale_x(grown).scale_y(across)
     } else {
-        line.scale_y(grown)
+        line.scale_y(grown).scale_x(across)
     };
     view()
         .absolute()

@@ -1,7 +1,7 @@
 //! Pure UI logic: board sizing, turning taps into actions, and the status line.
 
 use fenceline_core::board::{Dir, Pos, SIZE};
-use fenceline_core::game::{Action, Game, Phase, Player};
+use fenceline_core::game::{Action, Game, LastTurn, Phase, Player};
 use fenceline_core::rules::{Shape, shape};
 use fenceline_net::{Occupant, SeatInfo, Snapshot, Stage};
 
@@ -101,6 +101,39 @@ pub fn edge_center(m: Metrics, pos: Pos, dir: Dir) -> (f32, f32) {
         Dir::West => (x - out, y + half),
         Dir::East => (x + m.cell + out, y + half),
     }
+}
+
+/// The closed side, a wall or the board's edge, straight ahead of a piece that moved from
+/// `from` to `to`: what it would bump into if it kept going. A diagonal checks its up or
+/// down step first, then its sideways one.
+pub fn ran_into(game: &Game, from: Pos, to: Pos) -> Option<Dir> {
+    let vertical = match to.row.cmp(&from.row) {
+        std::cmp::Ordering::Less => Some(Dir::North),
+        std::cmp::Ordering::Greater => Some(Dir::South),
+        std::cmp::Ordering::Equal => None,
+    };
+    let sideways = match to.col.cmp(&from.col) {
+        std::cmp::Ordering::Less => Some(Dir::West),
+        std::cmp::Ordering::Greater => Some(Dir::East),
+        std::cmp::Ordering::Equal => None,
+    };
+    [vertical, sideways]
+        .into_iter()
+        .flatten()
+        .find(|&dir| to.step(dir).is_none() || !game.walls().is_open(to, dir))
+}
+
+/// The pieces, other than the one that moved, on either side of the wall a turn built.
+pub fn startled(game: &Game, turn: &LastTurn) -> Vec<(Player, u8)> {
+    let Some(dir) = turn.wall else {
+        return Vec::new();
+    };
+    [Some(turn.to), turn.to.step(dir)]
+        .into_iter()
+        .flatten()
+        .filter_map(|pos| game.piece_at(pos))
+        .filter(|&piece| piece != (turn.player, turn.piece))
+        .collect()
 }
 
 /// How far a player has got in choosing their turn.
@@ -303,7 +336,7 @@ pub fn clean_code(typed: &str) -> String {
 #[cfg(test)]
 mod tests {
     use fenceline_core::board::{Dir, Pos};
-    use fenceline_core::game::{Action, Game, Player};
+    use fenceline_core::game::{Action, Game, LastTurn, Player};
     use fenceline_net::{Occupant, SeatInfo, Snapshot, Stage};
 
     use super::*;
@@ -574,6 +607,57 @@ mod tests {
         assert_eq!(count_toward(3, 7), 4);
         assert_eq!(count_toward(7, 7), 7);
         assert_eq!(count_toward(9, 0), 0);
+    }
+
+    #[test]
+    fn a_piece_runs_into_the_wall_or_edge_ahead_of_it() {
+        let game = placed().with_wall(p(3, 4), Dir::East);
+        assert_eq!(
+            ran_into(&game, p(1, 3), p(0, 3)),
+            Some(Dir::North),
+            "the board's edge"
+        );
+        assert_eq!(ran_into(&game, p(3, 3), p(3, 4)), Some(Dir::East), "a wall");
+        assert_eq!(ran_into(&game, p(3, 3), p(3, 2)), None, "open ahead");
+        assert_eq!(ran_into(&game, p(3, 3), p(3, 3)), None, "no move");
+    }
+
+    #[test]
+    fn a_diagonal_runs_into_whichever_side_ahead_is_closed() {
+        let game = placed().with_wall(p(2, 2), Dir::West);
+        assert_eq!(ran_into(&game, p(3, 3), p(2, 2)), Some(Dir::West));
+        assert_eq!(ran_into(&game, p(2, 2), p(1, 3)), None);
+    }
+
+    #[test]
+    fn a_new_wall_startles_the_pieces_beside_it_but_not_the_mover() {
+        let game = placed();
+        let turn = |to: Pos, wall| LastTurn {
+            player: Player(0),
+            piece: 0,
+            from: p(1, 5),
+            to,
+            wall,
+            claimed: vec![0, 0],
+            broke: false,
+        };
+        // Snake placement leaves player 0's square at (0, 6): the mover's own other piece
+        // jumps too.
+        assert_eq!(
+            startled(&game, &turn(p(0, 5), Some(Dir::East))),
+            vec![(Player(0), 1)]
+        );
+        assert_eq!(
+            startled(&game, &turn(p(5, 6), Some(Dir::South))),
+            vec![(Player(1), 0)]
+        );
+        assert!(startled(&game, &turn(p(0, 5), None)).is_empty());
+        // Player 0's circle stands at (0, 0), but it is the piece that just moved there.
+        let mover = LastTurn {
+            from: p(1, 1),
+            ..turn(p(0, 0), Some(Dir::East))
+        };
+        assert!(startled(&game, &mover).is_empty());
     }
 
     /// Three players in play, player 1 to move; their circle at (0,6) has a wall to its west.
