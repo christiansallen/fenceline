@@ -44,7 +44,8 @@ show's or publisher's game, and must not use their name, art or branding.
   piece or a wall.
 - **Turn:** one action: move one of your pieces, then place a wall. Walls, pieces and the border block movement. Only a
   player none of whose pieces can move stays put instead (and still walls if they can), so
-  nobody ever has to pass.
+  nobody ever has to pass. A player who can neither move, wall nor break through has no
+  real turn, and play skips them.
 - **Walls are required:** if you have walls left and the square your piece ends on has an
   open edge, you must place a wall on one of its open edges. A piece walled in on all four
   sides can only stay put, and moving it without a wall is allowed only when every one of

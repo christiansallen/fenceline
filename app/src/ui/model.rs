@@ -228,6 +228,30 @@ fn choose_square(
         }
     }
     match game.piece_at(pos) {
+        // With nothing able to move, a piece's only turn is to stay and wall, so tapping it
+        // goes straight to choosing the wall (or takes the turn, if no wall is possible).
+        Some((owner, piece)) if owner == me && game.is_stuck(me) => {
+            let stays = |a: &Action| matches!(a, Action::Turn { piece: p, to, .. } if *p == piece && *to == pos);
+            let bare = Action::Turn {
+                piece,
+                to: pos,
+                wall: None,
+            };
+            if legal.contains(&bare) {
+                (Selection::Idle, Some(bare))
+            } else if legal.iter().any(stays) {
+                (
+                    Selection::Destination {
+                        piece,
+                        to: pos,
+                        breaks: false,
+                    },
+                    None,
+                )
+            } else {
+                (Selection::Piece(piece), None)
+            }
+        }
         Some((owner, piece)) if owner == me => (Selection::Piece(piece), None),
         _ => (Selection::Idle, None),
     }
@@ -334,6 +358,9 @@ pub fn status_line(snapshot: &Snapshot, selection: Selection) -> String {
                 Shape::Square => "Your turn: place your square",
             }
             .into(),
+            (Phase::Playing, Selection::Idle) if game.is_stuck(snapshot.you) => {
+                "Your pieces can't move: tap one to build a wall beside it".into()
+            }
             (_, Selection::Idle) => "Your turn: pick a piece to move".into(),
             (_, Selection::Piece(piece)) if !game.break_targets(snapshot.you, piece).is_empty() => {
                 "Tap a square to move, or ⚡ to break a wall".into()
@@ -607,6 +634,47 @@ mod tests {
                 to: p(5, 6),
                 wall: None
             })
+        );
+    }
+
+    /// Seat 1 to play with nothing that can move: its circle walled into a corner, its
+    /// square under a wall and against seat 0's square, which still leaves a side to wall.
+    fn stuck() -> Game {
+        let mut game = Game::new(2).unwrap();
+        for (row, col) in [(0, 0), (6, 6), (6, 0), (6, 1)] {
+            let actor = game.actor().unwrap();
+            game.apply(actor, Action::Place(p(row, col))).unwrap();
+        }
+        game.with_wall(p(6, 6), Dir::North)
+            .with_wall(p(6, 6), Dir::West)
+            .with_wall(p(6, 0), Dir::North)
+    }
+
+    #[test]
+    fn tapping_a_stuck_piece_goes_straight_to_its_wall() {
+        let (selection, action) = tap(&stuck(), Player(1), Selection::Idle, Tap::Square(p(6, 0)));
+        assert_eq!(
+            selection,
+            Selection::Destination {
+                piece: 1,
+                to: p(6, 0),
+                breaks: false,
+            }
+        );
+        assert_eq!(action, None);
+    }
+
+    #[test]
+    fn a_piece_with_no_side_to_wall_is_only_picked() {
+        let (selection, _) = tap(&stuck(), Player(1), Selection::Idle, Tap::Square(p(6, 6)));
+        assert_eq!(selection, Selection::Piece(0));
+    }
+
+    #[test]
+    fn the_status_line_says_when_nothing_can_move() {
+        assert_eq!(
+            status_line(&snapshot(stuck(), 1), Selection::Idle),
+            "Your pieces can't move: tap one to build a wall beside it"
         );
     }
 

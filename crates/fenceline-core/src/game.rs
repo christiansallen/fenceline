@@ -279,6 +279,31 @@ impl Game {
         Ok(next)
     }
 
+    /// True when it is play and none of `player`'s pieces can move, so their turn can
+    /// only stay put (and wall, if they can).
+    pub fn is_stuck(&self, player: Player) -> bool {
+        self.phase == Phase::Playing && !self.can_move(player)
+    }
+
+    /// True when `player`'s turn would be a bare pass: nothing can move, there is no wall
+    /// they could build, and no wall to break through. Such a turn is skipped.
+    fn only_passes(&self, player: Player) -> bool {
+        !self.can_move(player) && !self.can_wall(player) && self.break_actions(player).is_empty()
+    }
+
+    /// The seat after `player` that has a real turn to take; `player`'s neighbour when
+    /// everyone would only pass, which the end of the game rules out.
+    fn next_with_a_turn(&self, player: Player) -> Player {
+        let mut seat = self.next_seat(player);
+        for _ in 0..self.players() {
+            if !self.only_passes(seat) {
+                return seat;
+            }
+            seat = self.next_seat(seat);
+        }
+        self.next_seat(player)
+    }
+
     fn can_move(&self, player: Player) -> bool {
         self.pieces(player)
             .iter()
@@ -564,11 +589,13 @@ impl Game {
             claimed,
             broke,
         });
-        self.turn = self.next_seat(player);
         if let Some(outcome) = self.finished() {
+            self.turn = self.next_seat(player);
             self.phase = Phase::Over;
             self.outcome = Some(outcome.clone());
             events.push(Event::Ended(outcome));
+        } else {
+            self.turn = self.next_with_a_turn(player);
         }
         Ok(events)
     }

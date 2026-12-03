@@ -332,3 +332,85 @@ fn the_last_turn_counts_the_squares_it_claimed() {
         .unwrap();
     assert_eq!(game.last_turn().unwrap().claimed, vec![0, 2]);
 }
+
+/// Three players where seat 2's circle sits in the bottom-left corner beside seat 0's
+/// square, and its square is walled into the bottom-right corner, so seat 2 cannot move.
+fn seat_two_cannot_move() -> Game {
+    placed(3, &[(0, 0), (2, 3), (6, 0), (6, 6), (3, 5), (6, 1)])
+        .with_wall(p(6, 0), Dir::North)
+        .with_wall(p(6, 6), Dir::North)
+        .with_wall(p(6, 6), Dir::West)
+}
+
+#[test]
+fn a_player_who_can_neither_move_nor_wall_is_skipped() {
+    // Seat 2's pieces are walled into the bottom-left pair of squares with no walls left,
+    // and the squares they could break through to are taken.
+    let mut game = placed(3, &[(5, 0), (2, 3), (6, 0), (6, 1), (6, 2), (5, 1)])
+        .with_wall(p(6, 0), Dir::North)
+        .with_wall(p(6, 1), Dir::North)
+        .with_wall(p(6, 1), Dir::East)
+        .with_walls_left(Player(2), 0);
+    game.apply(Player(1), turn(0, p(2, 2), Some(Dir::North)))
+        .unwrap();
+    assert_eq!(game.phase(), Phase::Playing);
+    assert_eq!(game.actor(), Some(Player(0)));
+}
+
+#[test]
+fn a_player_who_cannot_move_but_can_wall_still_takes_their_turn() {
+    let mut game = seat_two_cannot_move();
+    game.apply(Player(1), turn(0, p(2, 2), Some(Dir::North)))
+        .unwrap();
+    assert_eq!(game.actor(), Some(Player(2)));
+    assert!(game.is_stuck(Player(2)));
+    assert!(
+        game.legal_actions(Player(2))
+            .contains(&turn(0, p(6, 0), Some(Dir::East)))
+    );
+}
+
+#[test]
+fn a_player_who_can_still_break_out_is_not_skipped() {
+    // Nothing to move and nowhere to wall, but the circle could break north.
+    let game = seat_two_cannot_move()
+        .with_wall(p(6, 0), Dir::East)
+        .with_walls_left(Player(2), 0);
+    let moved = {
+        let mut g = game.clone();
+        g.apply(Player(1), turn(0, p(2, 2), Some(Dir::North)))
+            .unwrap();
+        g
+    };
+    assert!(!moved.break_targets(Player(2), 0).is_empty());
+    assert_eq!(moved.actor(), Some(Player(2)));
+}
+
+/// Plays many games of three and four with random legal moves: the player to act always
+/// has something real to do, never only a bare pass.
+#[test]
+fn nobody_is_left_with_only_a_bare_pass() {
+    use fenceline_core::rng::Rng;
+    for players in 3..=4 {
+        for seed in 0..300_u64 {
+            let mut rng = Rng::new(seed);
+            let mut game = Game::new(players).unwrap();
+            let mut turns = 0;
+            while game.phase() != Phase::Over {
+                let actor = game.actor().unwrap();
+                let legal = game.legal_actions(actor);
+                if game.phase() == Phase::Playing {
+                    let here = game.pieces(actor).to_vec();
+                    let bare = legal.iter().all(|a| {
+                        matches!(a, Action::Turn { piece, to, wall: None }
+                            if here[usize::from(*piece)] == *to)
+                    });
+                    assert!(!bare, "seat {actor:?} has only a bare pass (seed {seed})");
+                }
+                game.apply(actor, legal[rng.below(legal.len())]).unwrap();
+                turns += 1;
+                assert!(turns < 2000);
+            }
+        }
+    }
+}
