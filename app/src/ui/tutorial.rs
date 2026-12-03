@@ -79,10 +79,9 @@ fn layer(shown: Signal<bool>) -> View {
         step.set(to);
         frame.set(0);
     };
-    let close = move || {
-        shown.set(false);
-        step.set(0);
-    };
+    // Hiding the rules disposes everything made here, this step included, so closing
+    // touches nothing but `shown`; the next opening starts from the first step anyway.
+    let close = move || shown.set(false);
     view()
         .absolute()
         .top(px(0.0))
