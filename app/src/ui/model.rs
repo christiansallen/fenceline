@@ -1,0 +1,577 @@
+//! Pure UI logic: board sizing, turning taps into actions, and the status line.
+
+use fenceline_core::board::{Dir, Pos, SIZE};
+use fenceline_core::game::{Action, Game, Phase, Player};
+use fenceline_core::rules::{Shape, shape};
+use fenceline_net::{Occupant, SeatInfo, Snapshot, Stage};
+
+/// Space around the board.
+pub const PAD: f32 = 12.0;
+/// Height of the players' bar above the board, with room for a line under a name.
+pub const TOP_BAR: f32 = 76.0;
+/// Height of the status line and its gap above the board.
+pub const STATUS_LINE: f32 = 40.0;
+/// Height of the buttons under the board when they do not fit in the top bar.
+pub const ACTIONS_ROW: f32 = 52.0;
+/// From this width the table's buttons share the top bar with the players.
+pub const WIDE_TABLE: f32 = 640.0;
+/// The players' bar never grows wider than this, nor narrower than the board.
+pub const TABLE_MAX: f32 = 900.0;
+/// From this width the home screen sets its title and its actions side by side.
+pub const WIDE: f32 = 820.0;
+/// How wide the panel of actions is beside the title or the code on a wide screen.
+pub const ACTIONS_WIDTH: f32 = 400.0;
+/// The home screen's content never grows wider than this.
+pub const HOME_MAX: f32 = 1000.0;
+/// Roughly how tall the title, fence and line under them stand on a narrow screen.
+pub const HERO_HEIGHT: f32 = 240.0;
+/// The board never grows past this, even on big screens.
+pub const MAX_SIDE: f32 = 620.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Metrics {
+    pub cell: f32,
+    /// Width of a wall slot between squares (and around the edge).
+    pub gap: f32,
+    /// The table's buttons sit in the top bar beside the players; otherwise under the board.
+    pub wide: bool,
+}
+
+impl Metrics {
+    pub fn side(&self) -> f32 {
+        f32::from(SIZE) * self.cell + f32::from(SIZE + 1) * self.gap
+    }
+}
+
+/// Height of everything on the table screen but the board: the players' bar, the status
+/// line, the buttons when they sit under the board, and the space between.
+pub fn table_chrome(wide: bool) -> f32 {
+    let actions = if wide { 0.0 } else { ACTIONS_ROW };
+    TOP_BAR + STATUS_LINE + actions + 4.0 * PAD
+}
+
+/// Sizes the board so it and the rest of the table fit the window without scrolling.
+pub fn board_metrics(width: f32, height: f32) -> Metrics {
+    let wide = width >= WIDE_TABLE;
+    let avail = (width - 2.0 * PAD).min(height - table_chrome(wide));
+    let side = avail.clamp(120.0, MAX_SIDE);
+    let gap = (side * 0.03).clamp(3.0, 8.0).floor();
+    let cell = ((side - f32::from(SIZE + 1) * gap) / f32::from(SIZE)).floor();
+    Metrics { cell, gap, wide }
+}
+
+/// Width of the players' bar: as wide as the window allows up to `TABLE_MAX`, never
+/// narrower than the board under it.
+pub fn table_width(width: f32, m: Metrics) -> f32 {
+    (width - 2.0 * PAD).min(TABLE_MAX).max(m.side())
+}
+
+/// Top-left corner of a square within the board, past the frame and the wall slots.
+pub fn square_origin(m: Metrics, pos: Pos) -> (f32, f32) {
+    let at = |i: u8| m.gap + f32::from(i) * (m.cell + m.gap);
+    (at(pos.col), at(pos.row))
+}
+
+/// How far a player has got in choosing their turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Selection {
+    Idle,
+    Piece(u8),
+    /// `breaks`: the piece gets there by spending the wall breaker on the wall between.
+    Destination {
+        piece: u8,
+        to: Pos,
+        breaks: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tap {
+    Square(Pos),
+    /// A side of the chosen destination square.
+    Wall(Dir),
+    Cancel,
+}
+
+/// Advances the selection by one tap; returns the action to send once the turn is complete.
+pub fn tap(game: &Game, me: Player, selection: Selection, tap: Tap) -> (Selection, Option<Action>) {
+    if game.actor() != Some(me) || tap == Tap::Cancel {
+        return (Selection::Idle, None);
+    }
+    let legal = game.legal_actions(me);
+    match (game.phase(), selection, tap) {
+        (Phase::Placing, _, Tap::Square(pos)) => {
+            let action = Action::Place(pos);
+            (Selection::Idle, legal.contains(&action).then_some(action))
+        }
+        (Phase::Playing, Selection::Destination { piece, to, breaks }, Tap::Wall(dir)) => {
+            let wall = Some(dir);
+            let action = if breaks {
+                Action::Break { piece, to, wall }
+            } else {
+                Action::Turn { piece, to, wall }
+            };
+            if legal.contains(&action) {
+                (Selection::Idle, Some(action))
+            } else {
+                (selection, None)
+            }
+        }
+        (Phase::Playing, _, Tap::Square(pos)) => choose_square(game, me, selection, pos, &legal),
+        _ => (selection, None),
+    }
+}
+
+fn choose_square(
+    game: &Game,
+    me: Player,
+    selection: Selection,
+    pos: Pos,
+    legal: &[Action],
+) -> (Selection, Option<Action>) {
+    let current = match selection {
+        Selection::Piece(piece) | Selection::Destination { piece, .. } => Some(piece),
+        Selection::Idle => None,
+    };
+    if let Some(piece) = current {
+        let breaks = game.break_targets(me, piece).contains(&pos);
+        if breaks || game.destinations(me, piece).contains(&pos) {
+            let bare = if breaks {
+                Action::Break {
+                    piece,
+                    to: pos,
+                    wall: None,
+                }
+            } else {
+                Action::Turn {
+                    piece,
+                    to: pos,
+                    wall: None,
+                }
+            };
+            return if legal.contains(&bare) {
+                (Selection::Idle, Some(bare))
+            } else {
+                (
+                    Selection::Destination {
+                        piece,
+                        to: pos,
+                        breaks,
+                    },
+                    None,
+                )
+            };
+        }
+    }
+    match game.piece_at(pos) {
+        Some((owner, piece)) if owner == me => (Selection::Piece(piece), None),
+        _ => (Selection::Idle, None),
+    }
+}
+
+/// One line telling this player what is happening.
+pub fn status_line(snapshot: &Snapshot, selection: Selection) -> String {
+    let Stage::Playing { game, .. } = &snapshot.stage else {
+        return "Waiting for the host to start".into();
+    };
+    let name = |player: Player| {
+        snapshot
+            .roster
+            .get(player.index())
+            .map_or_else(|| "someone".to_owned(), short_name)
+    };
+    if let Some(outcome) = game.outcome() {
+        let names: Vec<String> = outcome.winners.iter().map(|&w| name(w)).collect();
+        return match names.as_slice() {
+            [one] => format!("{one} wins!"),
+            many => format!("{} share the win", many.join(" and ")),
+        };
+    }
+    match game.actor() {
+        Some(actor) if actor == snapshot.you => match (game.phase(), selection) {
+            (Phase::Placing, _) => match shape(piece_id(game.pieces(snapshot.you).len())) {
+                Shape::Circle => "Your turn: place your circle",
+                Shape::Square => "Your turn: place your square",
+            }
+            .into(),
+            (_, Selection::Idle) => "Your turn: pick a piece to move".into(),
+            (_, Selection::Piece(piece)) if !game.break_targets(snapshot.you, piece).is_empty() => {
+                "Tap a square to move, or ⚡ to break a wall".into()
+            }
+            (_, Selection::Piece(_)) => "Tap a highlighted square to move there".into(),
+            (_, Selection::Destination { breaks: true, .. }) => {
+                "Breaking through! Now build a wall".into()
+            }
+            (_, Selection::Destination { .. }) => {
+                "Tap a side of that square to build a wall".into()
+            }
+        },
+        Some(actor) => format!("Waiting for {}...", name(actor)),
+        None => String::new(),
+    }
+}
+
+/// How a seat is named in tight spots: people by first name; computer players in full,
+/// since every one of them is "Bot" first.
+fn piece_id(count: usize) -> u8 {
+    u8::try_from(count).unwrap_or(u8::MAX)
+}
+
+pub fn short_name(seat: &SeatInfo) -> String {
+    match seat.occupant {
+        Occupant::Ai => seat.name.clone(),
+        _ => first_name(&seat.name).to_owned(),
+    }
+}
+
+pub fn first_name(name: &str) -> &str {
+    name.split_whitespace().next().unwrap_or(name)
+}
+
+/// First and last initials, for seat badges.
+pub fn initials(name: &str) -> String {
+    let mut words = name.split_whitespace();
+    let first = words.next().and_then(|w| w.chars().next());
+    let last = words.last().and_then(|w| w.chars().next());
+    first
+        .into_iter()
+        .chain(last)
+        .flat_map(char::to_uppercase)
+        .collect()
+}
+
+/// How much later each step away from the closing square fills with its new owner's colour.
+pub const RIPPLE_STEP_MS: f32 = 45.0;
+
+/// When a claimed square starts filling: later the farther it is from where the region
+/// closed, so the colour floods out from the winning move.
+pub fn ripple_delay(origin: Option<Pos>, pos: Pos) -> f32 {
+    origin.map_or(0.0, |o| {
+        let steps = o.row.abs_diff(pos.row) + o.col.abs_diff(pos.col);
+        f32::from(steps) * RIPPLE_STEP_MS
+    })
+}
+
+/// The next number a score shows on its way to `goal`: up one at a time, so a claim is
+/// counted out, but straight down, since only a new game lowers a score.
+pub fn count_toward(now: u32, goal: u32) -> u32 {
+    if now < goal { now + 1 } else { goal }
+}
+
+/// What the room-code boxes keep of what was typed or pasted: letters and digits, in
+/// capitals, at most six.
+pub fn clean_code(typed: &str) -> String {
+    typed
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_uppercase())
+        .take(6)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use fenceline_core::board::{Dir, Pos};
+    use fenceline_core::game::{Action, Game, Player};
+    use fenceline_net::{Occupant, SeatInfo, Snapshot, Stage};
+
+    use super::*;
+
+    fn p(row: u8, col: u8) -> Pos {
+        Pos::new(row, col).unwrap()
+    }
+
+    fn placed() -> Game {
+        let mut game = Game::new(2).unwrap();
+        for (row, col) in [(0, 0), (6, 6), (6, 0), (0, 6)] {
+            let actor = game.actor().unwrap();
+            game.apply(actor, Action::Place(p(row, col))).unwrap();
+        }
+        game
+    }
+
+    fn snapshot(game: Game, you: u8) -> Snapshot {
+        let seat = |n: u8, name: &str| SeatInfo {
+            seat: Player(n),
+            name: name.into(),
+            occupant: if n == 0 {
+                Occupant::Host
+            } else {
+                Occupant::Guest
+            },
+            connected: true,
+            autoplay: false,
+        };
+        Snapshot {
+            seq: 1,
+            capacity: 2,
+            you: Player(you),
+            roster: vec![seat(0, "Hana Host"), seat(1, "Gil Guest")],
+            stage: Stage::Playing {
+                game: Box::new(game),
+                events: Vec::new(),
+            },
+        }
+    }
+
+    #[test]
+    fn board_fits_under_the_players_on_phones_and_desktops() {
+        for (w, h) in [
+            (360.0, 640.0),
+            (640.0, 360.0),
+            (1440.0, 900.0),
+            (320.0, 568.0),
+            (844.0, 390.0),
+            (390.0, 844.0),
+        ] {
+            let m = board_metrics(w, h);
+            let side = m.side();
+            assert!(m.cell > 10.0 && m.gap >= 3.0, "{w}x{h}: {m:?}");
+            assert!(side + PAD * 2.0 <= w, "{w}x{h}: {side}");
+            assert!(side + table_chrome(m.wide) <= h, "{w}x{h}: {side}");
+        }
+        assert!(board_metrics(1440.0, 900.0).side() <= MAX_SIDE);
+    }
+
+    #[test]
+    fn wide_tables_keep_their_buttons_in_the_top_bar() {
+        assert!(board_metrics(1440.0, 900.0).wide);
+        assert!(board_metrics(844.0, 390.0).wide);
+        assert!(!board_metrics(390.0, 844.0).wide);
+        assert!(table_chrome(false) > table_chrome(true));
+    }
+
+    #[test]
+    fn the_table_is_never_narrower_than_its_board() {
+        for (w, h) in [(390.0, 844.0), (1440.0, 900.0), (844.0, 390.0)] {
+            let m = board_metrics(w, h);
+            assert!(table_width(w, m) >= m.side(), "{w}x{h}");
+            assert!(table_width(w, m) <= TABLE_MAX.max(m.side()));
+            assert!(table_width(w, m) <= w - PAD * 2.0);
+        }
+    }
+
+    #[test]
+    fn placing_taps_an_empty_square() {
+        let game = Game::new(2).unwrap();
+        let (sel, action) = tap(&game, Player(0), Selection::Idle, Tap::Square(p(3, 3)));
+        assert_eq!(sel, Selection::Idle);
+        assert_eq!(action, Some(Action::Place(p(3, 3))));
+        let (_, none) = tap(&game, Player(1), Selection::Idle, Tap::Square(p(3, 3)));
+        assert_eq!(none, None, "not your turn");
+    }
+
+    #[test]
+    fn move_then_wall_makes_one_turn() {
+        let game = placed();
+        let me = Player(1);
+        let (sel, a) = tap(&game, me, Selection::Idle, Tap::Square(p(6, 6)));
+        assert_eq!((sel, a), (Selection::Piece(0), None));
+        let (sel, a) = tap(&game, me, sel, Tap::Square(p(5, 6)));
+        assert_eq!(
+            (sel, a),
+            (
+                Selection::Destination {
+                    piece: 0,
+                    to: p(5, 6),
+                    breaks: false,
+                },
+                None
+            )
+        );
+        let (sel, a) = tap(&game, me, sel, Tap::Wall(Dir::West));
+        assert_eq!(sel, Selection::Idle);
+        assert_eq!(
+            a,
+            Some(Action::Turn {
+                piece: 0,
+                to: p(5, 6),
+                wall: Some(Dir::West)
+            })
+        );
+    }
+
+    #[test]
+    fn taps_that_do_not_fit_reset_or_switch() {
+        let game = placed();
+        let me = Player(1);
+        let (sel, _) = tap(&game, me, Selection::Piece(0), Tap::Square(p(6, 0)));
+        assert_eq!(
+            sel,
+            Selection::Piece(1),
+            "tapping your other piece switches"
+        );
+        let (sel, _) = tap(&game, me, Selection::Piece(0), Tap::Square(p(3, 3)));
+        assert_eq!(sel, Selection::Idle, "out of reach");
+        let dest = Selection::Destination {
+            piece: 0,
+            to: p(6, 6),
+            breaks: false,
+        };
+        let (sel, a) = tap(&game, me, dest, Tap::Wall(Dir::East));
+        assert_eq!((sel, a), (dest, None), "border is not a wall choice");
+        assert_eq!(tap(&game, me, dest, Tap::Cancel), (Selection::Idle, None));
+    }
+
+    #[test]
+    fn no_walls_left_sends_the_move_at_once() {
+        let game = placed().with_walls_left(Player(1), 0);
+        let (sel, a) = tap(&game, Player(1), Selection::Piece(0), Tap::Square(p(5, 6)));
+        assert_eq!(sel, Selection::Idle);
+        assert_eq!(
+            a,
+            Some(Action::Turn {
+                piece: 0,
+                to: p(5, 6),
+                wall: None
+            })
+        );
+    }
+
+    #[test]
+    fn status_line_speaks_to_each_player() {
+        let snap = snapshot(placed(), 1);
+        assert_eq!(
+            status_line(&snap, Selection::Idle),
+            "Your turn: pick a piece to move"
+        );
+        assert_eq!(
+            status_line(&snap, Selection::Piece(0)),
+            "Tap a highlighted square to move there"
+        );
+        assert_eq!(
+            status_line(
+                &snap,
+                Selection::Destination {
+                    piece: 0,
+                    to: p(5, 6),
+                    breaks: false,
+                }
+            ),
+            "Tap a side of that square to build a wall"
+        );
+        assert_eq!(
+            status_line(&snapshot(placed(), 0), Selection::Idle),
+            "Waiting for Gil..."
+        );
+        assert_eq!(
+            status_line(&snapshot(Game::new(2).unwrap(), 0), Selection::Idle),
+            "Your turn: place your circle"
+        );
+    }
+
+    #[test]
+    fn first_names_and_initials() {
+        assert_eq!(first_name("Gil Guest"), "Gil");
+        assert_eq!(initials("Hana Host"), "HH");
+        assert_eq!(initials("Bot Ada"), "BA");
+        assert_eq!(initials("Cy"), "C");
+    }
+
+    #[test]
+    fn square_origins_step_by_cell_and_gap() {
+        let m = Metrics {
+            cell: 40.0,
+            gap: 6.0,
+            wide: false,
+        };
+        let p = |r, c| Pos::new(r, c).unwrap();
+        assert_eq!(square_origin(m, p(0, 0)), (6.0, 6.0));
+        assert_eq!(square_origin(m, p(2, 1)), (52.0, 98.0));
+        let (x, _) = square_origin(m, p(0, SIZE - 1));
+        assert_eq!(x + m.cell + m.gap, m.side());
+    }
+
+    #[test]
+    fn computer_seats_keep_their_full_name() {
+        let seat = |name: &str, occupant| SeatInfo {
+            seat: Player(1),
+            name: name.into(),
+            occupant,
+            connected: true,
+            autoplay: false,
+        };
+        assert_eq!(short_name(&seat("Bot Ada", Occupant::Ai)), "Bot Ada");
+        assert_eq!(short_name(&seat("Gil Guest", Occupant::Guest)), "Gil");
+    }
+
+    #[test]
+    fn claimed_squares_fill_outward_from_the_closing_square() {
+        let at = |row, col| Pos::new(row, col).unwrap();
+        assert_eq!(ripple_delay(Some(at(2, 2)), at(2, 2)), 0.0);
+        assert_eq!(ripple_delay(Some(at(2, 2)), at(3, 4)), 3.0 * RIPPLE_STEP_MS);
+        assert_eq!(ripple_delay(None, at(3, 4)), 0.0);
+    }
+
+    #[test]
+    fn scores_count_up_one_at_a_time_and_drop_at_once() {
+        assert_eq!(count_toward(3, 7), 4);
+        assert_eq!(count_toward(7, 7), 7);
+        assert_eq!(count_toward(9, 0), 0);
+    }
+
+    /// Three players in play, player 1 to move; their circle at (0,6) has a wall to its west.
+    fn three() -> Game {
+        let mut game = Game::new(3).unwrap();
+        for (row, col) in [(0, 0), (0, 6), (6, 6), (6, 0), (3, 6), (3, 0)] {
+            let actor = game.actor().unwrap();
+            game.apply(actor, Action::Place(p(row, col))).unwrap();
+        }
+        game.with_wall(p(0, 6), Dir::West)
+    }
+
+    #[test]
+    fn tapping_across_a_wall_breaks_through_it() {
+        let game = three();
+        let me = Player(1);
+        let (sel, _) = tap(&game, me, Selection::Idle, Tap::Square(p(0, 6)));
+        let (sel, a) = tap(&game, me, sel, Tap::Square(p(0, 5)));
+        assert_eq!(
+            (sel, a),
+            (
+                Selection::Destination {
+                    piece: 0,
+                    to: p(0, 5),
+                    breaks: true
+                },
+                None
+            )
+        );
+        let (sel, a) = tap(&game, me, sel, Tap::Wall(Dir::South));
+        assert_eq!(sel, Selection::Idle);
+        assert_eq!(
+            a,
+            Some(Action::Break {
+                piece: 0,
+                to: p(0, 5),
+                wall: Some(Dir::South)
+            })
+        );
+    }
+
+    #[test]
+    fn the_status_line_offers_the_breaker_and_names_a_break() {
+        let mut snap = snapshot(three(), 1);
+        snap.roster.push(snap.roster[1].clone());
+        assert_eq!(
+            status_line(&snap, Selection::Piece(0)),
+            "Tap a square to move, or ⚡ to break a wall"
+        );
+        let breaking = Selection::Destination {
+            piece: 0,
+            to: p(0, 5),
+            breaks: true,
+        };
+        assert_eq!(
+            status_line(&snap, breaking),
+            "Breaking through! Now build a wall"
+        );
+    }
+
+    #[test]
+    fn typed_codes_keep_six_capital_letters_and_digits() {
+        assert_eq!(clean_code("ab c-2d"), "ABC2D");
+        assert_eq!(clean_code("abc2345678"), "ABC234");
+        assert_eq!(clean_code("é!"), "");
+    }
+}

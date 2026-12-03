@@ -1,0 +1,5 @@
+[toolchain]
+# Pinned: CI runs clippy -D warnings, so a new stable with new lints must be a deliberate bump.
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
+targets = ["wasm32-unknown-unknown"]

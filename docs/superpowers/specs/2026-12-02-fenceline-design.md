@@ -37,16 +37,29 @@ show's or publisher's game, and must not use their name, art or branding.
   is always closed.
 - **Pieces:** each player has 2 pieces. Before play, players place pieces one at a time on
   empty squares in snake order (1-2-3-3-2-1 for three players).
-- **Turn:** one action: move one of your pieces 0, 1 or 2 steps orthogonally (a 2-step move
-  may turn once), then place a wall. Walls, pieces and the border block movement.
+- **Piece shapes:** a player's first piece is a circle, which steps one square in any of
+  eight directions; a diagonal step needs at least one of the two routes around the corner
+  clear: no wall on either side of the corner square and no piece on it. The second piece is a
+  square, which moves one or two squares in a straight orthogonal line and cannot jump a
+  piece or a wall.
+- **Turn:** one action: move one of your pieces, then place a wall. Walls, pieces and the border block movement. Only a
+  player none of whose pieces can move stays put instead (and still walls if they can), so
+  nobody ever has to pass.
 - **Walls are required:** if you have walls left and the square your piece ends on has an
-  open edge, you must place a wall on one of its open edges. If that square has no open
-  edge, or you have no walls left, the turn is the move alone. A 0-step move is always
-  legal, so nobody ever has to pass.
-- **Wall supply:** 16 walls each with 2 players, 12 with 3, 10 with 4.
+  open edge, you must place a wall on one of its open edges. A piece walled in on all four
+  sides can only stay put, and moving it without a wall is allowed only when every one of
+  your pieces is walled in or you have no walls left; otherwise you could pass forever.
+  A square you moved into always has the open side you came through, so a wall is always
+  possible after a real move.
+- **Wall supply:** 28 walls each with 2 players, 22 with 3, 18 with 4.
+- **Wall breaker:** in games of 3 or 4, each player may once per game move a piece one
+  square straight across a wall (not the border) onto an empty square, destroying that
+  wall; the turn's wall follows as usual. It is optional, is not refunded as a wall, and
+  does not delay the end of the game: the game still ends as soon as the board is split.
 - **End:** the game ends as soon as either (a) every closed region holds pieces of at most
-  one player, or (b) no player has walls left. Moving never changes regions, so (b)
-  guarantees every game ends; the supplies cap its length.
+  one player, or (b) no player who shares a region has walls left. Only a player with a
+  piece in a region can wall it, so after (b) no score can change; together with required
+  walls this guarantees every game ends.
 - **Score:** a player scores every square in each region that holds only their pieces. A
   region holding more than one player's pieces scores for nobody, which is the reason to
   wall yourself apart before the walls run out. Most squares wins; a tie goes to the larger
@@ -106,7 +119,7 @@ A Cargo workspace modelled on cards' split:
 ## Builder's calls (made while writing this; check them)
 
 - Rule numbers (board size, wall supplies) live as named constants in `fenceline-core`.
-- The wire message for a turn is one `Act(Turn { piece, to, wall })`; the core checks the destination is reachable in 0-2 steps and the wall is legal.
+- The wire message for a turn is one `Act(Turn { piece, to, wall })`; the core checks the destination is reachable for that piece's shape and the wall is legal.
 - The room code stays the same when the host resumes, so guests rejoin without a new code.
 - Guests cannot join a game already in progress unless they are reclaiming their own seat.
 

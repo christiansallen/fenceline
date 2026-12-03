@@ -1,0 +1,14 @@
+[package]
+name = "fenceline-core"
+description = "Fenceline's rules, scoring and AI. Pure and deterministic, no I/O."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true

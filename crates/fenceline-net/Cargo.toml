@@ -1,0 +1,25 @@
+[package]
+name = "fenceline-net"
+description = "Room codes, the wire protocol, host-authoritative sessions and the iroh transport."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+fenceline-core.workspace = true
+serde.workspace = true
+postcard = { version = "1.2", default-features = false, features = ["alloc"] }
+blake3 = { version = "1.8", default-features = false }
+iroh = { version = "1.5", default-features = false, features = ["tls-ring"] }
+n0-future = "0.3"
+async-channel = "2"
+url = "2"
+
+[dev-dependencies]
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
