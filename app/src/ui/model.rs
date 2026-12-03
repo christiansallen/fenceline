@@ -1,7 +1,7 @@
 //! Pure UI logic: board sizing, turning taps into actions, and the status line.
 
 use fenceline_core::board::{Dir, Pos, SIZE};
-use fenceline_core::game::{Action, Game, LastTurn, Phase, Player};
+use fenceline_core::game::{Action, EndReason, Game, LastTurn, Phase, Player};
 use fenceline_core::rules::{Shape, shape};
 use fenceline_net::{Occupant, SeatInfo, Snapshot, Stage};
 
@@ -233,6 +233,82 @@ fn choose_square(
     }
 }
 
+/// The end of a game as the results card shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Finale {
+    /// "You win!", "Hana wins!" or who shares the win.
+    pub headline: String,
+    /// Why the game ended, and how a tie on squares was broken.
+    pub detail: String,
+    pub winners: Vec<Player>,
+    /// Every player, most squares first.
+    pub standings: Vec<Standing>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Standing {
+    pub player: Player,
+    pub name: String,
+    pub squares: u32,
+    pub winner: bool,
+}
+
+/// The results of a finished game, from this player's side; None while it goes on.
+pub fn finale(snapshot: &Snapshot) -> Option<Finale> {
+    let Stage::Playing { game, .. } = &snapshot.stage else {
+        return None;
+    };
+    let outcome = game.outcome()?;
+    let name = |player: Player| {
+        snapshot
+            .roster
+            .get(player.index())
+            .map_or_else(|| "someone".to_owned(), short_name)
+    };
+    let you_won = outcome.winners.contains(&snapshot.you);
+    let headline = match outcome.winners.as_slice() {
+        [_] if you_won => "You win!".to_owned(),
+        [one] => format!("{} wins!", name(*one)),
+        _ if you_won => "You share the win!".to_owned(),
+        many => {
+            let names: Vec<String> = many.iter().map(|&w| name(w)).collect();
+            format!("{} share the win!", names.join(" and "))
+        }
+    };
+    let mut standings: Vec<Standing> = (0..outcome.scores.len())
+        .filter_map(|i| u8::try_from(i).ok().map(Player))
+        .map(|player| Standing {
+            player,
+            name: name(player),
+            squares: outcome.scores[player.index()],
+            winner: outcome.winners.contains(&player),
+        })
+        .collect();
+    let rank = |s: &Standing| (s.squares, outcome.largest[s.player.index()]);
+    standings.sort_by_key(|s| std::cmp::Reverse(rank(s)));
+    let mut detail = match outcome.reason {
+        EndReason::Separated => "Every region belongs to one player.".to_owned(),
+        EndReason::OutOfWalls => "Nobody sharing a region has walls left.".to_owned(),
+    };
+    // A sole winner level on squares with someone won on the larger single region.
+    if let [winner] = outcome.winners.as_slice() {
+        let best = outcome.scores[winner.index()];
+        let level = standings.iter().filter(|s| s.squares == best).count();
+        if level > 1 {
+            detail.push_str(&format!(
+                " Level on squares, so {}'s larger region wins it.",
+                name(*winner)
+            ));
+        }
+    }
+    Some(Finale {
+        headline,
+        detail,
+        winners: outcome.winners.clone(),
+        standings,
+    })
+}
+
 /// One line telling this player what is happening.
 pub fn status_line(snapshot: &Snapshot, selection: Selection) -> String {
     let Stage::Playing { game, .. } = &snapshot.stage else {
@@ -376,6 +452,48 @@ mod tests {
                 events: Vec::new(),
             },
         }
+    }
+
+    /// A finished game: a wall across the board between rows 4 and 5, closed by Gil's
+    /// square, leaves Hana the 28 squares above and Gil the 21 below.
+    fn finished() -> Game {
+        let mut game = (1..SIZE).fold(placed(), |g, c| g.with_wall(p(4, c), Dir::North));
+        let gil = game.actor().unwrap();
+        game.apply(
+            gil,
+            Action::Turn {
+                piece: 1,
+                to: p(4, 0),
+                wall: Some(Dir::North),
+            },
+        )
+        .unwrap();
+        game
+    }
+
+    #[test]
+    fn the_finale_tells_the_winner_they_won() {
+        let finale = finale(&snapshot(finished(), 0)).unwrap();
+        assert_eq!(finale.headline, "You win!");
+        assert_eq!(finale.winners, vec![Player(0)]);
+        let rows: Vec<_> = finale
+            .standings
+            .iter()
+            .map(|s| (s.name.as_str(), s.squares, s.winner))
+            .collect();
+        assert_eq!(rows, vec![("Hana", 28, true), ("Gil", 21, false)]);
+    }
+
+    #[test]
+    fn the_finale_names_the_winner_to_everyone_else_and_says_why_it_ended() {
+        let finale = finale(&snapshot(finished(), 1)).unwrap();
+        assert_eq!(finale.headline, "Hana wins!");
+        assert_eq!(finale.detail, "Every region belongs to one player.");
+    }
+
+    #[test]
+    fn no_finale_while_the_game_goes_on() {
+        assert!(finale(&snapshot(placed(), 0)).is_none());
     }
 
     #[test]

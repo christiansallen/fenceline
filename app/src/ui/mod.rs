@@ -1,5 +1,6 @@
 mod board;
 mod field;
+mod finale;
 mod home;
 mod lobby;
 mod model;

@@ -41,6 +41,8 @@ struct Board {
     breath: Signal<bool>,
     /// The wall a piece just ran into, by edge id, counted so the same wall can be hit twice.
     bumped: Signal<(u64, Option<u8>)>,
+    /// Whether the results card shows over a finished game.
+    results: Signal<bool>,
 }
 
 impl Board {
@@ -207,6 +209,7 @@ pub fn screen(controller: Controller, snapshot: Memo<Option<Snapshot>>) -> impl 
         }),
         breath: signal(false),
         bumped: signal((0, None)),
+        results: signal(true),
     };
     if !reduce_motion() {
         spawn(async move {
@@ -247,6 +250,7 @@ pub fn screen(controller: Controller, snapshot: Memo<Option<Snapshot>>) -> impl 
                 .pointer_events(PointerEvents::BoxNone)
                 .child(view().w(width).child(notice(controller))),
         )
+        .child(super::finale::overlay(controller, snapshot, board.results))
 }
 
 fn status(board: Board, snapshot: Memo<Option<Snapshot>>) -> impl IntoElement {
@@ -964,6 +968,17 @@ fn table_actions(board: Board) -> View {
                     true,
                     || true,
                     move || controller.command(Command::Rematch),
+                )
+            },
+        ))
+        .child(when(
+            move || over() && !board.results.get(),
+            move || {
+                button(
+                    "Show results",
+                    false,
+                    || true,
+                    move || board.results.set(true),
                 )
             },
         ))
