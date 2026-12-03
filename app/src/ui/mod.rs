@@ -2,10 +2,12 @@ mod board;
 mod field;
 mod finale;
 mod home;
+mod lessons;
 mod lobby;
 mod model;
 mod sound;
 mod style;
+mod tutorial;
 
 use fenceline_net::Stage;
 use nsh_core::prelude::*;
@@ -37,6 +39,8 @@ pub fn root(controller: Controller) -> impl IntoElement {
     let on_board = computed(move || screen.get() == Screen::Board);
     // The display face ships inside the app; text set in it falls back to the system face
     // for the moment before it loads.
+    let rules = signal(false);
+    provide_context(tutorial::Rules(rules));
     sound::load();
     let font = register_font(style::DISPLAY_FONT);
     spawn(async move {
@@ -61,6 +65,7 @@ pub fn root(controller: Controller) -> impl IntoElement {
             Screen::Lobby => lobby::screen(controller, snapshot).into_element(),
             Screen::Board => board::screen(controller, snapshot).into_element(),
         }))
+        .child(tutorial::overlay(rules))
 }
 
 fn waiting(controller: Controller) -> impl IntoElement {

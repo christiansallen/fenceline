@@ -272,6 +272,11 @@ fn how_to_play() -> impl IntoElement {
             claimed,
             "Close off a region that holds only your pieces and its squares are yours. Most squares wins.",
         ))
+        .child(
+            view()
+                .flex_row()
+                .child(button("Learn the rules step by step", false, || true, super::tutorial::opener())),
+        )
 }
 
 /// The name in the display face with a fence under it: a rail runs out from the left and a

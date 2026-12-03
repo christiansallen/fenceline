@@ -983,6 +983,12 @@ fn table_actions(board: Board) -> View {
             },
         ))
         .child(button(
+            "How to play",
+            false,
+            || true,
+            super::tutorial::opener(),
+        ))
+        .child(button(
             "Leave",
             false,
             || true,
