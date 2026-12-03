@@ -34,7 +34,14 @@ jobs:
       - uses: jdx/mise-action@v5
       # Install the pinned toolchain once; the mise tasks run in parallel and would race to.
       - run: rustup toolchain install
+      # nsh builds the app in app/target, apart from the workspace's target, and this job's
+      # wasm and host builds differ from the check job's, so it keeps a cache of its own.
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: web
+          workspaces: |
+            . -> target
+            app -> app/target
       # ring and blake3 compile C for wasm32; Ubuntu's clang targets it, llvm brings llvm-ar.
       - run: sudo apt-get update && sudo apt-get install -y clang llvm
       - name: Package the web app
