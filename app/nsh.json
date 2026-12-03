@@ -6,5 +6,8 @@
   "rust": ".",
   "root": "App",
   "appearance": "dark",
-  "web": { "base": "/fenceline/" }
+  "web": {
+    "base": "/fenceline/"
+  },
+  "icon": "assets/icon.png"
 }
