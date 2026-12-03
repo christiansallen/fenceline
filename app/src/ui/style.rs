@@ -40,8 +40,14 @@ pub fn wall() -> AdaptiveColor {
     AdaptiveColor::rgb(0xfbe6a0, 0xfbe6a0)
 }
 
-pub fn frame() -> AdaptiveColor {
-    AdaptiveColor::rgb(0x4a7a72, 0x4a7a72)
+/// The frame around the board.
+pub fn board_frame() -> AdaptiveColor {
+    AdaptiveColor::rgb(0x285650, 0x285650)
+}
+
+/// The thin line between two touching squares.
+pub fn grid_line() -> AdaptiveColor {
+    AdaptiveColor::rgb(0x0e2826, 0x0e2826)
 }
 
 pub fn panel() -> AdaptiveColor {
@@ -58,10 +64,6 @@ pub fn ink() -> AdaptiveColor {
 
 pub fn muted() -> AdaptiveColor {
     AdaptiveColor::rgb(0x9fbab2, 0x9fbab2)
-}
-
-pub fn accent() -> AdaptiveColor {
-    AdaptiveColor::rgb(0xf48067, 0xf48067)
 }
 
 pub fn danger() -> AdaptiveColor {
@@ -81,11 +83,6 @@ pub fn seat_light(player: Player) -> AdaptiveColor {
     const COLORS: [u32; 4] = [0xb2e6e2, 0xfabcae, 0xdddbf0, 0xebd889];
     let rgb = COLORS[player.index() % COLORS.len()];
     AdaptiveColor::rgb(rgb, rgb)
-}
-
-/// The board's top-left and bottom-right, lit from above.
-pub fn board_lit() -> AdaptiveColor {
-    AdaptiveColor::rgb(0x194540, 0x194540)
 }
 
 pub fn board_shade() -> AdaptiveColor {
@@ -123,6 +120,18 @@ pub fn piece_shadow() -> [BoxShadow; 1] {
         blur: px(6.0),
         spread: px(0.0),
         color: rgba(0x00000080).into(),
+        inset: false,
+    }]
+}
+
+/// A piece's shadow while it is lifted off the board to move: higher, softer, further down.
+pub fn piece_lifted() -> [BoxShadow; 1] {
+    [BoxShadow {
+        offset_x: px(0.0),
+        offset_y: px(8.0),
+        blur: px(14.0),
+        spread: px(0.0),
+        color: rgba(0x00000066).into(),
         inset: false,
     }]
 }

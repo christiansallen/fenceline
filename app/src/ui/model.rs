@@ -8,9 +8,9 @@ use fenceline_net::{Occupant, SeatInfo, Snapshot, Stage};
 /// Space around the board.
 pub const PAD: f32 = 12.0;
 /// Height of the players' bar above the board, with room for a line under a name.
-pub const TOP_BAR: f32 = 76.0;
+pub const TOP_BAR: f32 = 72.0;
 /// Height of the status line and its gap above the board.
-pub const STATUS_LINE: f32 = 40.0;
+pub const STATUS_LINE: f32 = 36.0;
 /// Height of the buttons under the board when they do not fit in the top bar.
 pub const ACTIONS_ROW: f32 = 52.0;
 /// From this width the table's buttons share the top bar with the players.
@@ -26,20 +26,32 @@ pub const HOME_MAX: f32 = 1000.0;
 /// Roughly how tall the title, fence and line under them stand on a narrow screen.
 pub const HERO_HEIGHT: f32 = 240.0;
 /// The board never grows past this, even on big screens.
-pub const MAX_SIDE: f32 = 620.0;
+pub const MAX_SIDE: f32 = 960.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Metrics {
     pub cell: f32,
-    /// Width of a wall slot between squares (and around the edge).
-    pub gap: f32,
+    /// The grid line between two touching squares.
+    pub line: f32,
+    /// The frame around the board.
+    pub frame: f32,
     /// The table's buttons sit in the top bar beside the players; otherwise under the board.
     pub wide: bool,
 }
 
 impl Metrics {
     pub fn side(&self) -> f32 {
-        f32::from(SIZE) * self.cell + f32::from(SIZE + 1) * self.gap
+        f32::from(SIZE) * self.cell + f32::from(SIZE - 1) * self.line + 2.0 * self.frame
+    }
+
+    /// How thick a wall is drawn over the line it stands on.
+    pub fn wall(&self) -> f32 {
+        (self.cell * 0.11).clamp(5.0, 10.0).round()
+    }
+
+    /// How thick the area is that takes a tap on a wall the player may build.
+    pub fn wall_target(&self) -> f32 {
+        (self.cell * 0.4).max(24.0)
     }
 }
 
@@ -55,9 +67,15 @@ pub fn board_metrics(width: f32, height: f32) -> Metrics {
     let wide = width >= WIDE_TABLE;
     let avail = (width - 2.0 * PAD).min(height - table_chrome(wide));
     let side = avail.clamp(120.0, MAX_SIDE);
-    let gap = (side * 0.03).clamp(3.0, 8.0).floor();
-    let cell = ((side - f32::from(SIZE + 1) * gap) / f32::from(SIZE)).floor();
-    Metrics { cell, gap, wide }
+    let frame = (side * 0.014).clamp(4.0, 10.0).floor();
+    let line = if side >= 480.0 { 2.0 } else { 1.0 };
+    let cell = ((side - 2.0 * frame - f32::from(SIZE - 1) * line) / f32::from(SIZE)).floor();
+    Metrics {
+        cell,
+        line,
+        frame,
+        wide,
+    }
 }
 
 /// Width of the players' bar: as wide as the window allows up to `TABLE_MAX`, never
@@ -66,10 +84,23 @@ pub fn table_width(width: f32, m: Metrics) -> f32 {
     (width - 2.0 * PAD).min(TABLE_MAX).max(m.side())
 }
 
-/// Top-left corner of a square within the board, past the frame and the wall slots.
+/// Top-left corner of a square within the board, past the frame and the lines before it.
 pub fn square_origin(m: Metrics, pos: Pos) -> (f32, f32) {
-    let at = |i: u8| m.gap + f32::from(i) * (m.cell + m.gap);
+    let at = |i: u8| m.frame + f32::from(i) * (m.cell + m.line);
     (at(pos.col), at(pos.row))
+}
+
+/// The middle of the edge on side `dir` of square `pos`, in the line between the squares.
+pub fn edge_center(m: Metrics, pos: Pos, dir: Dir) -> (f32, f32) {
+    let (x, y) = square_origin(m, pos);
+    let half = m.cell / 2.0;
+    let out = m.line / 2.0;
+    match dir {
+        Dir::North => (x + half, y - out),
+        Dir::South => (x + half, y + m.cell + out),
+        Dir::West => (x - out, y + half),
+        Dir::East => (x + m.cell + out, y + half),
+    }
 }
 
 /// How far a player has got in choosing their turn.
@@ -326,7 +357,7 @@ mod tests {
         ] {
             let m = board_metrics(w, h);
             let side = m.side();
-            assert!(m.cell > 10.0 && m.gap >= 3.0, "{w}x{h}: {m:?}");
+            assert!(m.cell > 10.0 && m.frame >= 3.0, "{w}x{h}: {m:?}");
             assert!(side + PAD * 2.0 <= w, "{w}x{h}: {side}");
             assert!(side + table_chrome(m.wide) <= h, "{w}x{h}: {side}");
         }
@@ -469,17 +500,52 @@ mod tests {
     }
 
     #[test]
-    fn square_origins_step_by_cell_and_gap() {
+    fn squares_touch_across_thin_lines_inside_the_frame() {
         let m = Metrics {
             cell: 40.0,
-            gap: 6.0,
+            line: 2.0,
+            frame: 6.0,
             wide: false,
         };
         let p = |r, c| Pos::new(r, c).unwrap();
         assert_eq!(square_origin(m, p(0, 0)), (6.0, 6.0));
-        assert_eq!(square_origin(m, p(2, 1)), (52.0, 98.0));
+        assert_eq!(square_origin(m, p(2, 1)), (48.0, 90.0));
         let (x, _) = square_origin(m, p(0, SIZE - 1));
-        assert_eq!(x + m.cell + m.gap, m.side());
+        assert_eq!(x + m.cell + m.frame, m.side());
+    }
+
+    #[test]
+    fn an_edge_sits_in_the_line_between_its_squares() {
+        let m = Metrics {
+            cell: 40.0,
+            line: 2.0,
+            frame: 6.0,
+            wide: false,
+        };
+        let p = |r, c| Pos::new(r, c).unwrap();
+        // The middle of the line between (0, 0) and (0, 1), halfway down the square.
+        assert_eq!(edge_center(m, p(0, 1), Dir::West), (47.0, 26.0));
+        assert_eq!(edge_center(m, p(0, 0), Dir::East), (47.0, 26.0));
+        assert_eq!(edge_center(m, p(1, 0), Dir::North), (26.0, 47.0));
+    }
+
+    #[test]
+    fn walls_are_thick_enough_to_see_and_tap() {
+        for (w, h) in [(390.0, 844.0), (1440.0, 900.0)] {
+            let m = board_metrics(w, h);
+            assert!(
+                m.wall() >= 5.0 && m.wall() < m.cell / 4.0,
+                "{w}x{h}: {}",
+                m.wall()
+            );
+            assert!(m.wall_target() >= 24.0, "{w}x{h}: {}", m.wall_target());
+        }
+    }
+
+    #[test]
+    fn the_board_grows_past_its_old_limit_on_a_big_screen() {
+        assert!(board_metrics(1440.0, 900.0).side() > 700.0);
+        assert!(board_metrics(2560.0, 1440.0).side() <= MAX_SIDE);
     }
 
     #[test]

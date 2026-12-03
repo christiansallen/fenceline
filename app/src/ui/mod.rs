@@ -3,6 +3,7 @@ mod field;
 mod home;
 mod lobby;
 mod model;
+mod sound;
 mod style;
 
 use fenceline_net::Stage;
@@ -35,6 +36,7 @@ pub fn root(controller: Controller) -> impl IntoElement {
     let on_board = computed(move || screen.get() == Screen::Board);
     // The display face ships inside the app; text set in it falls back to the system face
     // for the moment before it loads.
+    sound::load();
     let font = register_font(style::DISPLAY_FONT);
     spawn(async move {
         let _ = font.await;

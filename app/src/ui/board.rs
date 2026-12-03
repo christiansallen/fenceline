@@ -13,13 +13,13 @@ use fenceline_net::{Occupant, SeatInfo, Snapshot, Stage};
 use nsh_core::prelude::*;
 
 use super::model::{
-    Metrics, PAD, Selection, TOP_BAR, Tap, board_metrics, count_toward, ripple_delay, short_name,
-    square_origin, status_line, table_width, tap,
+    Metrics, PAD, Selection, TOP_BAR, Tap, board_metrics, count_toward, edge_center, ripple_delay,
+    short_name, square_origin, status_line, table_width, tap,
 };
 use super::notice;
 use super::style::{
-    DISPLAY, backdrop, board_lit, board_shade, bone, button, danger, frame, ink, muted, panel,
-    panel_border, piece_shadow, seat_color, seat_light, square, tile_depth, wall, wall_glow,
+    DISPLAY, backdrop, board_frame, bone, bone_ink, button, grid_line, ink, piece_lifted,
+    piece_shadow, seat_color, seat_light, square, wall, wall_glow,
 };
 use crate::session::{Command, Controller, Intent, Role};
 
@@ -37,6 +37,8 @@ struct Board {
     /// The selection and the snapshot it was made on; stale once a new snapshot arrives.
     selection: Signal<(u64, Selection)>,
     metrics: Memo<Metrics>,
+    /// Flips every breath; the pieces of the player whose turn it is swell and settle with it.
+    breath: Signal<bool>,
 }
 
 impl Board {
@@ -140,6 +142,23 @@ impl Board {
     }
 }
 
+/// Plays the clack whenever a turn builds a wall, from any player, but not for the walls
+/// already standing when the board first shows.
+fn wall_sounds(board: Board) {
+    let heard = std::cell::Cell::new(None);
+    effect(move || {
+        let turn = board
+            .last
+            .with(|l| l.as_ref().map(|l| (l.player, l.piece, l.to, l.wall)));
+        let first = heard.replace(Some(turn)).is_none();
+        if let Some((player, _, to, Some(_))) = turn
+            && !first
+        {
+            super::sound::wall(player.0.wrapping_add(to.row).wrapping_add(to.col));
+        }
+    });
+}
+
 fn opposite(dir: Dir) -> Dir {
     match dir {
         Dir::North => Dir::South,
@@ -184,7 +203,17 @@ pub fn screen(controller: Controller, snapshot: Memo<Option<Snapshot>>) -> impl 
             let size = window();
             board_metrics(size.width.0, size.height.0)
         }),
+        breath: signal(false),
     };
+    if !reduce_motion() {
+        spawn(async move {
+            loop {
+                timer(Duration::from_millis(BREATH_MS)).await;
+                board.breath.update(|b| *b = !*b);
+            }
+        });
+    }
+    wall_sounds(board);
     let wide = move || board.metrics.get().wide;
     let width = move || px(table_width(window().width.0, board.metrics.get()));
     view()
@@ -232,11 +261,30 @@ fn status(board: Board, snapshot: Memo<Option<Snapshot>>) -> impl IntoElement {
     .text_center()
 }
 
+/// The board: touching squares split by thin lines inside a frame, then walls on the edges
+/// between them, then the pieces. Each layer takes only the taps meant for it.
 fn grid(board: Board) -> impl IntoElement {
-    let rows = (0..=SIZE).flat_map(move |r| {
-        let walls = wall_row(board, r).into_element();
-        let squares = (r < SIZE).then(|| square_row(board, r).into_element());
-        std::iter::once(walls).chain(squares)
+    let line = move || px(board.metrics.get().line);
+    let rows = (0..SIZE).map(move |r| {
+        view()
+            .flex_row()
+            .gap(line)
+            .children(
+                (0..SIZE)
+                    .map(move |c| square_view(board, Pos { row: r, col: c }).into_element())
+                    .collect::<Vec<_>>(),
+            )
+            .into_element()
+    });
+    // Every edge between two squares, once: the north and west sides of each square that
+    // has a neighbour there.
+    let edges = (0..SIZE).flat_map(move |r| {
+        (0..SIZE).flat_map(move |c| {
+            let pos = Pos { row: r, col: c };
+            let north = (r > 0).then(|| wall_view(board, pos, Dir::North).into_element());
+            let west = (c > 0).then(|| wall_view(board, pos, Dir::West).into_element());
+            north.into_iter().chain(west)
+        })
     });
     let players = board
         .game
@@ -245,29 +293,43 @@ fn grid(board: Board) -> impl IntoElement {
         let player = Player(u8::try_from(p).unwrap_or(0));
         (0..2).map(move |i| token(board, player, i).into_element())
     });
-    let side = move || px(board.metrics.get().side());
+    let layer = move || {
+        view()
+            .absolute()
+            .top(px(0.0))
+            .left(px(0.0))
+            .size(move || px(board.metrics.get().side()))
+    };
     view()
         .relative()
-        .bg_linear_to_br()
-        .gradient_from(board_lit)
-        .gradient_to(board_shade)
+        .p(move || px(board.metrics.get().frame))
+        .rounded(move || px(board.metrics.get().frame * 1.5))
+        .bg(board_frame)
         .shadow_xl()
-        .rounded(move || px(board.metrics.get().gap))
-        .children(rows.collect::<Vec<_>>())
         .child(
-            // Pieces live in their own layer, one view each for the whole game, so a move
-            // can slide; taps fall through to the squares underneath.
             view()
-                .absolute()
-                .size(side)
+                .gap(line)
+                .bg(grid_line)
+                .children(rows.collect::<Vec<_>>()),
+        )
+        // Walls take taps only where one may be built; the squares under them get the rest.
+        .child(
+            layer()
+                .pointer_events(PointerEvents::BoxNone)
+                .children(edges.collect::<Vec<_>>()),
+        )
+        // Pieces live in their own layer, one view each for the whole game, so a move can
+        // slide; taps fall through to the squares underneath.
+        .child(
+            layer()
                 .pointer_events(PointerEvents::None)
                 .children(tokens.collect::<Vec<_>>()),
         )
 }
 
-/// One piece, slid to its square. While its owner picks a wall it waits, shrunk, at its
-/// destination inside the wall picker. It only starts sliding once it has been on the board
-/// for a moment, so a newly placed piece pops in where it lands instead of flying in.
+/// One piece, slid to its square. It lifts a little while it travels, and while it is its
+/// player's turn and nothing is happening to it, it breathes. It only starts sliding once it
+/// has been on the board for a moment, so a newly placed piece pops in where it lands.
 fn token(board: Board, player: Player, index: u8) -> impl IntoElement {
     let home = move || {
         board.game.with(|g| {
@@ -296,6 +358,9 @@ fn token(board: Board, player: Player, index: u8) -> impl IntoElement {
             settled.set(false);
         }
     });
+    let lifted = lifted_while_moving(at, settled);
+    let acting = move || board.game.with(|g| g.as_ref().and_then(Game::actor)) == Some(player);
+    let breathing = move || acting() && !selected() && previewing().is_none() && !lifted.get();
     let offset = move |horizontal: bool| {
         let m = board.metrics.get();
         let (x, y) = at().map_or((0.0, 0.0), |pos| square_origin(m, pos));
@@ -310,18 +375,37 @@ fn token(board: Board, player: Player, index: u8) -> impl IntoElement {
         .gradient_from(move || seat_light(player))
         .gradient_to(move || seat_color(player))
         .shadow(piece_shadow())
+        .style_when(move || lifted.get(), |s| s.shadow(piece_lifted()))
         .border_color(move || if selected() { ink() } else { clear() })
         // Hidden pieces wait in the corner, shrunk; fade them out too, or their shadow and
         // highlight show as a speck there.
         .opacity(move || if home().is_some() { 1.0_f32 } else { 0.0_f32 })
-        .scale(move || match (home(), previewing()) {
-            (None, _) => HIDDEN_SCALE,
-            (Some(_), Some(_)) => 0.5,
-            (Some(_), None) => 1.0,
+        .scale(move || match home() {
+            None => HIDDEN_SCALE,
+            Some(_) if lifted.get() => LIFT_SCALE,
+            Some(_) if selected() => SELECTED_SCALE,
+            Some(_) => 1.0,
         })
         .transition_all()
         .duration(POP_MS)
         .ease_bezier(0.34, 1.56, 0.64, 1.0);
+    // The breath has its own slow transition, apart from the quick pops; each piece starts
+    // its breath a little after the one before, so they never pulse in step.
+    let breath = view()
+        .items_center()
+        .justify_center()
+        .scale(move || {
+            if breathing() && board.breath.get() {
+                BREATH_SCALE
+            } else {
+                1.0
+            }
+        })
+        .transition_transform()
+        .duration(BREATH_MS as f32)
+        .delay(f32::from(index) * BREATH_MS as f32 * 0.35)
+        .ease_in_out()
+        .child(inner);
     view()
         .absolute()
         .size(move || px(board.metrics.get().cell))
@@ -332,23 +416,52 @@ fn token(board: Board, player: Player, index: u8) -> impl IntoElement {
         .transition_transform()
         .duration(move || if settled.get() { SLIDE_MS } else { 0.0 })
         .ease_in_out()
-        .child(inner)
+        .child(breath)
 }
 
-/// Posts and horizontal wall slots along the top edge of row `r` (r == SIZE is the bottom).
-fn wall_row(board: Board, r: u8) -> impl IntoElement {
-    let cells = (0..=SIZE).flat_map(move |c| {
-        let post = post(board, r, c).into_element();
-        let slot = (c < SIZE).then(|| h_slot(board, r, c).into_element());
-        std::iter::once(post).chain(slot)
+/// True for a slide's length each time the square a piece shows on changes, after it has
+/// first settled; a move played and a move previewed both lift it.
+fn lifted_while_moving(
+    at: impl Fn() -> Option<Pos> + Copy + 'static,
+    settled: Signal<bool>,
+) -> Signal<bool> {
+    let lifted = signal(false);
+    let moves = signal(0_u64);
+    // The timer belongs to the piece, not the effect: the next move re-runs the effect, and
+    // that would cancel a timer it owned.
+    let owner = Owner::current();
+    effect(move || {
+        if at().is_none() || !settled.get_untracked() {
+            return;
+        }
+        let id = moves.get_untracked() + 1;
+        moves.set(id);
+        lifted.set(true);
+        owner.run(|| {
+            spawn(async move {
+                timer(SLIDE).await;
+                if moves.get_untracked() == id {
+                    lifted.set(false);
+                }
+            })
+        });
     });
-    view().flex_row().children(cells.collect::<Vec<_>>())
+    lifted
 }
 
 /// How long a piece or wall takes to pop in; the curve overshoots a little, then settles.
 const POP_MS: f32 = 320.0;
 /// How long a piece takes to slide to its new square.
 const SLIDE_MS: f32 = 280.0;
+const SLIDE: Duration = Duration::from_millis(280);
+/// How much bigger a piece looks while it travels, and while it is picked.
+const LIFT_SCALE: f32 = 1.14;
+const SELECTED_SCALE: f32 = 1.08;
+/// One breath in or out, and how far a breathing piece swells.
+const BREATH_MS: u64 = 1400;
+const BREATH_SCALE: f32 = 1.07;
+/// How long the ring a new wall throws out takes to fade.
+const BURST_MS: f32 = 520.0;
 /// Small rather than zero: a zero scale is a singular matrix, which browsers cannot
 /// interpolate from, so the pop would jump instead of animating.
 const HIDDEN_SCALE: f32 = 0.05;
@@ -359,118 +472,154 @@ const COUNT_MS: u64 = 70;
 /// How long "+N" stays beside a score after a claim.
 const BADGE_SHOWN: Duration = Duration::from_millis(2500);
 
-fn square_row(board: Board, r: u8) -> impl IntoElement {
-    let cells = (0..=SIZE).flat_map(move |c| {
-        let slot = v_slot(board, r, c).into_element();
-        let cell = (c < SIZE).then(|| square_view(board, Pos { row: r, col: c }).into_element());
-        std::iter::once(slot).chain(cell)
-    });
-    view().flex_row().children(cells.collect::<Vec<_>>())
-}
-
-/// The joint where four wall slots meet: the frame on the border, else the colour of a wall
-/// that touches it, so a run of one player's walls reads as one fence.
-fn post(board: Board, r: u8, c: u8) -> impl IntoElement {
-    let border = r == 0 || r == SIZE || c == 0 || c == SIZE;
-    let touching = move || {
-        let below = Pos::new(r, c.saturating_sub(1)).filter(|_| c > 0);
-        let right = Pos::new(r, c).filter(|_| c < SIZE);
-        let above = r.checked_sub(1).and_then(|row| Pos::new(row, c));
-        let edges = [
-            below.map(|p| (p, Dir::North)),
-            below.map(|p| (p, Dir::East)),
-            right.map(|p| (p, Dir::North)),
-            right.map(|p| (p, Dir::West)),
-            above.map(|p| (p, Dir::West)),
-        ];
-        edges
-            .into_iter()
-            .flatten()
-            .find(|&(p, d)| board.walled(p, d))
-            .map(|(p, d)| board.wall_owner(p, d))
-    };
-    view()
-        .size(move || px(board.metrics.get().gap))
-        .bg(move || {
-            if border {
-                frame()
-            } else {
-                match touching() {
-                    Some(Some(owner)) => seat_color(owner),
-                    Some(None) => wall(),
-                    None => clear(),
-                }
-            }
-        })
-        .transition_colors()
-        .duration(POP_MS)
-}
-
-/// The edge above square (r, c); row SIZE is the bottom border.
-fn h_slot(board: Board, r: u8, c: u8) -> impl IntoElement {
-    let edge = (r > 0 && r < SIZE).then_some((Pos { row: r, col: c }, Dir::North));
-    slot(board, edge, true)
-}
-
-/// The edge left of square (r, c); column SIZE is the right border.
-fn v_slot(board: Board, r: u8, c: u8) -> impl IntoElement {
-    let edge = (c > 0 && c < SIZE).then_some((Pos { row: r, col: c }, Dir::West));
-    slot(board, edge, false)
-}
-
-/// A wall slot: the frame on the border, a wall in its builder's colour, a wall choice, or
-/// empty. A new wall grows along its length.
-fn slot(board: Board, edge: Option<(Pos, Dir)>, horizontal: bool) -> impl IntoElement {
-    let choice = move || edge.and_then(|(pos, dir)| board.wall_choice(pos, dir));
-    let built = move || edge.is_some_and(|(pos, dir)| board.walled(pos, dir));
+/// The wall on side `dir` of `pos`: built, in its builder's colour; a choice for the turn
+/// being played, which a tap anywhere near the line builds; or nothing at all. A new wall
+/// grows out from its middle and throws a ring of its colour.
+fn wall_view(board: Board, pos: Pos, dir: Dir) -> impl IntoElement {
+    let horizontal = matches!(dir, Dir::North | Dir::South);
+    let choice = move || board.wall_choice(pos, dir);
+    let built = move || board.walled(pos, dir);
+    let breaking = move || board.is_breaking(pos, dir);
     let newest = move || {
-        let (pos, dir) = edge?;
         board.last.with(|l| {
             let l = l.as_ref()?;
             let id = Walls::edge_id(l.to, l.wall?)?;
             (Walls::edge_id(pos, dir) == Some(id)).then_some(l.player)
         })
     };
-    let length = move || px(board.metrics.get().cell);
-    let thickness = move || px(board.metrics.get().gap);
-    let grown = move || {
-        if edge.is_none() || built() || choice().is_some() {
-            1.0_f32
-        } else {
-            HIDDEN_SCALE
-        }
+    let color = move || match (built(), board.wall_owner(pos, dir)) {
+        _ if breaking() => wall().opacity(0.2),
+        (true, Some(owner)) => seat_color(owner),
+        (true, None) => wall(),
+        (false, _) => bone().opacity(0.55),
     };
-    let view = view()
-        .w(move || if horizontal { length() } else { thickness() })
-        .h(move || if horizontal { thickness() } else { length() })
-        .rounded(px(2.0))
-        .bg(move || match edge {
-            None => frame(),
-            Some((pos, dir)) if board.is_breaking(pos, dir) => wall().opacity(0.2),
-            Some((pos, dir)) if built() => board.wall_owner(pos, dir).map_or_else(wall, seat_color),
-            Some(_) if choice().is_some() => seat_color(board.me.get()).opacity(0.45),
-            Some(_) => clear(),
-        })
+    let shown = move || (built() && !breaking()) || choice().is_some() || breaking();
+    let ring = burst_ring(board, newest, horizontal);
+    // The tap area: the wall's length, and wide across the line so a finger finds it.
+    let target = move || {
+        let m = board.metrics.get();
+        let (w, h) = wall_bar(m, horizontal, m.wall_target());
+        let (cx, cy) = edge_center(m, pos, dir);
+        (w, h, px(cx - w.0 / 2.0), px(cy - h.0 / 2.0))
+    };
+    let bar = move || {
+        let m = board.metrics.get();
+        wall_bar(m, horizontal, m.wall())
+    };
+    let grown = move || if shown() { 1.0_f32 } else { HIDDEN_SCALE };
+    let line = view()
+        .w(move || bar().0)
+        .h(move || bar().1)
+        .rounded_full()
+        .bg(color)
+        .opacity(move || if shown() { 1.0_f32 } else { 0.0_f32 })
         .transition_all()
         .duration(POP_MS)
-        .ease_bezier(0.34, 1.56, 0.64, 1.0)
-        .on_press(move || {
-            if let Some(dir) = choice() {
-                board.press(Tap::Wall(dir));
-            }
-        });
+        .ease_bezier(0.34, 1.56, 0.64, 1.0);
     // Shadows are not reactive, so each seat's glow is its own layer.
-    let view = (0..4_u8).fold(view, |view, seat| {
-        view.style_when(
+    let line = (0..4_u8).fold(line, |line, seat| {
+        line.style_when(
             move || newest() == Some(Player(seat)),
             move |s| s.shadow(wall_glow(Player(seat))),
         )
     });
-    if horizontal {
-        view.scale_x(grown)
+    let line = if horizontal {
+        line.scale_x(grown)
     } else {
-        view.scale_y(grown)
+        line.scale_y(grown)
+    };
+    view()
+        .absolute()
+        .w(move || target().0)
+        .h(move || target().1)
+        .translate_x(move || target().2)
+        .translate_y(move || target().3)
+        .items_center()
+        .justify_center()
+        .pointer_events(move || {
+            if choice().is_some() {
+                PointerEvents::Auto
+            } else {
+                PointerEvents::None
+            }
+        })
+        .role(AccessibilityRole::Button)
+        .label(edge_label(pos, dir))
+        .on_press(move || {
+            if let Some(side) = choice() {
+                board.press(Tap::Wall(side));
+            }
+        })
+        .child(ring)
+        .child(line)
+}
+
+/// A wall's bar along an edge, `thickness` across it, overlapping the joints at each end.
+fn wall_bar(m: Metrics, horizontal: bool, thickness: f32) -> (Points, Points) {
+    let along = px(m.cell + m.wall());
+    if horizontal {
+        (along, px(thickness))
+    } else {
+        (px(thickness), along)
     }
+}
+
+/// The ring a new wall throws out in its builder's colour: shown at once, then spread and
+/// faded; invisible otherwise.
+fn burst_ring(
+    board: Board,
+    newest: impl Fn() -> Option<Player> + Copy + 'static,
+    horizontal: bool,
+) -> impl IntoElement {
+    let burst = signal(0_u8);
+    let bursts = signal(0_u64);
+    let owner = Owner::current();
+    effect(move || {
+        if newest().is_none() || reduce_motion() {
+            return;
+        }
+        let id = bursts.get_untracked() + 1;
+        bursts.set(id);
+        burst.set(1);
+        owner.run(|| {
+            spawn(async move {
+                timer(Duration::from_millis(30)).await;
+                if bursts.get_untracked() == id {
+                    burst.set(2);
+                }
+            })
+        });
+    });
+    let bar = move || {
+        let m = board.metrics.get();
+        wall_bar(m, horizontal, m.wall())
+    };
+    view()
+        .absolute()
+        .w(move || bar().0)
+        .h(move || bar().1)
+        .rounded_full()
+        .bg(move || newest().map_or_else(clear, seat_color))
+        .opacity(move || if burst.get() == 1 { 0.7_f32 } else { 0.0_f32 })
+        .scale(move || if burst.get() == 2 { 2.4_f32 } else { 1.0_f32 })
+        .transition_all()
+        .duration(move || if burst.get() == 2 { BURST_MS } else { 0.0 })
+        .ease_out()
+}
+
+/// What a screen reader says for the wall on side `dir` of `pos`.
+fn edge_label(pos: Pos, dir: Dir) -> String {
+    let side = match dir {
+        Dir::North => "top",
+        Dir::South => "bottom",
+        Dir::East => "right",
+        Dir::West => "left",
+    };
+    format!(
+        "Wall on the {side} of row {}, column {}",
+        pos.row + 1,
+        pos.col + 1
+    )
 }
 
 fn square_view(board: Board, pos: Pos) -> impl IntoElement {
@@ -489,7 +638,6 @@ fn square_view(board: Board, pos: Pos) -> impl IntoElement {
     let size = move || px(board.metrics.get().cell);
     view()
         .size(size)
-        .rounded(move || px(board.metrics.get().cell * 0.18))
         .border_2()
         .items_center()
         .justify_center()
@@ -499,7 +647,6 @@ fn square_view(board: Board, pos: Pos) -> impl IntoElement {
             Some(owner) => seat_color(owner).opacity(0.4),
             None => square(),
         })
-        .shadow(tile_depth())
         .transition_colors()
         .duration(CLAIM_MS)
         .delay(move || {
@@ -509,15 +656,18 @@ fn square_view(board: Board, pos: Pos) -> impl IntoElement {
                 0.0
             }
         })
+        // While a wall is being chosen the other squares the piece could reach stay faintly
+        // marked, so changing your mind is one tap away.
         .border_color(move || {
-            if (reachable() || target()) && !is_destination() {
-                seat_color(board.me.get())
-            } else {
+            if is_destination() || !(reachable() || target()) {
                 clear()
+            } else if board.destination().is_some() {
+                seat_color(board.me.get()).opacity(0.35)
+            } else {
+                seat_color(board.me.get())
             }
         })
         .on_press(move || board.press(Tap::Square(pos)))
-        .child(when(is_destination, move || wall_picker(board, pos)))
         .child(when(
             move || trail().is_some() && !is_destination(),
             move || footprint(board, trail),
@@ -549,51 +699,6 @@ fn corner(size: f32, piece: u8) -> f32 {
         Shape::Circle => size / 2.0,
         Shape::Square => size * 0.18,
     }
-}
-
-/// Inside the chosen destination: the moving piece in the middle and a bar on each open
-/// side; tapping a bar builds that wall.
-fn wall_picker(board: Board, pos: Pos) -> impl IntoElement {
-    let third = move || px(board.metrics.get().cell / 3.0 - 2.0);
-    let bar = move |dir: Dir| {
-        let open = move || {
-            (!board.walled(pos, dir) || board.is_breaking(pos, dir)) && pos.step(dir).is_some()
-        };
-        view().size(third).child(when(open, move || {
-            view()
-                .size_full()
-                .rounded(px(3.0))
-                .bg(wall)
-                .role(AccessibilityRole::Button)
-                .label(format!("Wall {dir:?}"))
-                .on_press(move || board.press(Tap::Wall(dir)))
-        }))
-    };
-    let blank = move || view().size(third);
-    // The moving piece itself waits in the middle, drawn by the piece layer.
-    let middle = blank();
-    view()
-        .child(
-            view()
-                .flex_row()
-                .child(blank())
-                .child(bar(Dir::North))
-                .child(blank()),
-        )
-        .child(
-            view()
-                .flex_row()
-                .child(bar(Dir::West))
-                .child(middle)
-                .child(bar(Dir::East)),
-        )
-        .child(
-            view()
-                .flex_row()
-                .child(blank())
-                .child(bar(Dir::South))
-                .child(blank()),
-        )
 }
 
 /// The players across the top, each with their score; on a wide window the table's
@@ -684,19 +789,12 @@ fn score_row(
         .items_center()
         .gap_1p5()
         .child(
-            view()
-                .size(px(8.0))
-                .flex_shrink_0()
-                .rounded_full()
-                .bg(move || seat_color(player())),
-        )
-        .child(
             text(move || seat.with(short_name))
                 .min_w_0()
                 .flex_shrink(1.0)
                 .text_sm()
                 .font_weight(FontWeight::BOLD)
-                .text_color(ink)
+                .text_color(bone_ink)
                 .truncate(),
         )
         .child(when(
@@ -707,7 +805,8 @@ fn score_row(
                     .flex_1()
                     .min_w_0()
                     .text_xs()
-                    .text_color(move || if away() { danger() } else { muted() })
+                    .text_color(bone_ink)
+                    .opacity(0.75)
                     .truncate()
             },
         ))
@@ -721,7 +820,7 @@ fn score_row(
                 .font_family(DISPLAY)
                 .text_size(px(28.0))
                 .line_height(px(28.0))
-                .text_color(bone),
+                .text_color(bone_ink),
         )
         .child(claim_badge(board, player))
         .child(view().flex_1())
@@ -735,16 +834,19 @@ fn score_row(
         .style_when(roomy, |s| s.px_3())
         .py_2()
         .rounded(px(12.0))
-        .bg(panel)
+        .bg(move || seat_color(player()))
         .border_2()
+        // Whoever's turn it is stands up out of the row in a bright outline; the others sit
+        // back a little.
         .border_color(move || {
             if acting() {
-                seat_color(player())
+                bone()
             } else {
-                panel_border()
+                seat_color(player())
             }
         })
-        .translate_y(move || px(if acting() { -2.0_f32 } else { 0.0_f32 }))
+        .opacity(move || if acting() { 1.0_f32 } else { 0.78_f32 })
+        .translate_y(move || px(if acting() { -3.0_f32 } else { 0.0_f32 }))
         .transition_all()
         .duration(200.0)
         .ease_out()
@@ -769,12 +871,13 @@ fn walls_stat(board: Board, player: impl Fn() -> Player + Copy + 'static) -> imp
         .items_center()
         .gap_1()
         .label(move || format!("{} walls left", walls_left()))
-        .child(view().w(px(3.0)).h(px(12.0)).rounded(px(1.5)).bg(wall))
+        .opacity(0.8)
+        .child(view().w(px(3.0)).h(px(12.0)).rounded(px(1.5)).bg(bone_ink))
         .child(
             text(move || walls_left().to_string())
                 .text_xs()
                 .font_weight(FontWeight::BOLD)
-                .text_color(muted),
+                .text_color(bone_ink),
         )
         .child(when(breaker, || text("⚡").text_xs()))
 }
@@ -789,7 +892,8 @@ fn autoplay_toggle(board: Board, seat: ReadSignal<SeatInfo>) -> impl IntoElement
         }
     })
     .text_xs()
-    .text_color(super::style::accent)
+    .font_weight(FontWeight::BOLD)
+    .text_color(bone_ink)
     .role(AccessibilityRole::Button)
     .on_press(move || {
         let on = !seat.with(|s| s.autoplay);
@@ -863,8 +967,8 @@ fn claim_badge(board: Board, player: impl Fn() -> Player + Copy + 'static) -> im
                 .font_weight(FontWeight::BOLD)
                 .px_1p5()
                 .rounded_full()
-                .bg(move || seat_color(player()))
-                .text_color(backdrop)
+                .bg(backdrop)
+                .text_color(bone)
         },
     )
 }
